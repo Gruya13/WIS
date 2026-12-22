@@ -407,7 +407,7 @@ try {
         }
 
         $nasTokenFound = ''
-        $mappedUncForTok = ''
+        $mappedUncsForTok = New-Object System.Collections.Generic.List[string]
         try {
             foreach ($shName in $shareListTok) {
                 $uncRootTok = "\\$nasHostTok\$shName"
@@ -419,9 +419,16 @@ try {
                 $reachableIni = $candNasInis | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf -ErrorAction SilentlyContinue } | Select-Object -First 1
                 if (-not $reachableIni -and (-not [string]::IsNullOrWhiteSpace($nasUserTok))) {
                     try {
-                        & net.exe use $uncRootTok /user:$nasUserTok $nasPassTok /persistent:no >$null 2>&1
-                        if ($LASTEXITCODE -eq 0) {
-                            $mappedUncForTok = $uncRootTok
+                        & net.exe use $uncRootTok $nasPassTok "/user:$nasUserTok" /persistent:no >$null 2>&1
+                        $netUseRc = $LASTEXITCODE
+                        if ($netUseRc -ne 0 -and ($nasUserTok -notmatch '\\')) {
+                            & net.exe use $uncRootTok $nasPassTok "/user:$nasHostTok\$nasUserTok" /persistent:no >$null 2>&1
+                            $netUseRc = $LASTEXITCODE
+                        }
+                        if ($netUseRc -eq 0) {
+                            if (-not $mappedUncsForTok.Contains($uncRootTok)) {
+                                [void]$mappedUncsForTok.Add($uncRootTok)
+                            }
                             $reachableIni = $candNasInis | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf -ErrorAction SilentlyContinue } | Select-Object -First 1
                         }
                     } catch {}
@@ -449,8 +456,10 @@ try {
                 }
             }
         } finally {
-            if (-not [string]::IsNullOrWhiteSpace($mappedUncForTok)) {
-                try { & net.exe use $mappedUncForTok /delete /y >$null 2>&1 } catch {}
+            foreach ($mUnc in $mappedUncsForTok) {
+                if (-not [string]::IsNullOrWhiteSpace($mUnc)) {
+                    try { & net.exe use $mUnc /delete /y >$null 2>&1 } catch {}
+                }
             }
         }
 

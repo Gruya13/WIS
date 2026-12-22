@@ -249,6 +249,11 @@ class TestV356PowerShellAndDrivers(unittest.TestCase):
         self.assertIn("ClientToken", self.fl_src)
         self.assertIn("[ServisHub]", self.fl_src)
         self.assertIn("Wifi-Servis.ini", self.fl_src)
+        # Ispravna Windows net.exe use sintaksa (lozinka pre /user:) + fallback sa host\user + cleanup svih mapiranih UNC-ova
+        self.assertIn('& net.exe use $uncRootTok $nasPassTok "/user:$nasUserTok" /persistent:no', self.fl_src)
+        self.assertIn('& net.exe use $uncRootTok $nasPassTok "/user:$nasHostTok\\$nasUserTok" /persistent:no', self.fl_src)
+        self.assertIn("mappedUncsForTok", self.fl_src)
+        self.assertIn("foreach ($mUnc in $mappedUncsForTok)", self.fl_src)
         # Write-Log sanitizuje ClientToken i Password
         wl_blk = self.fl_src.split("function Write-Log", 1)[1].split("# Inicijalizacija initial_start_time", 1)[0]
         self.assertIn("ClientToken", wl_blk)
@@ -282,6 +287,7 @@ class TestV356PowerShellAndDrivers(unittest.TestCase):
         rest_blk = self.upd_src.split("function Restore-WisLocationConsentFromMarker", 1)[1].split("function Start-AppWorker", 1)[0]
         self.assertIn("wis-location-prev.txt", rest_blk)
         self.assertIn(r"HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location", rest_blk)
+        self.assertIn("NonPackaged", rest_blk)
         self.assertIn('$restoreVal = "Deny"', rest_blk)
         self.assertIn("Remove-Item -LiteralPath $mp -Force", rest_blk)
 

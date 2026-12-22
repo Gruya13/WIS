@@ -608,13 +608,17 @@ function Restore-WisLocationConsentFromMarker {
     }
 
     $locRegPath = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location'
+    $locNonPkgRegPath = "$locRegPath\NonPackaged"
     try {
         if (-not (Test-Path -LiteralPath $locRegPath -ErrorAction SilentlyContinue)) {
             New-Item -Path $locRegPath -Force -ErrorAction Stop | Out-Null
         }
         Set-ItemProperty -Path $locRegPath -Name 'Value' -Value $restoreVal -Type String -Force -ErrorAction Stop
+        if (Test-Path -LiteralPath $locNonPkgRegPath -ErrorAction SilentlyContinue) {
+            Set-ItemProperty -Path $locNonPkgRegPath -Name 'Value' -Value $restoreVal -Type String -Force -ErrorAction SilentlyContinue
+        }
         if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
-            Write-ServisLog "[IMP-132] Vracena originalna Location ConsentStore vrednost: Value='$restoreVal' (iz $markerPath)." -Level "INFO" -Component "Security"
+            Write-ServisLog "[IMP-132] Vracena originalna Location ConsentStore vrednost: Value='$restoreVal' (location + NonPackaged, iz $markerPath)." -Level "INFO" -Component "Security"
         }
     } catch {
         if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
