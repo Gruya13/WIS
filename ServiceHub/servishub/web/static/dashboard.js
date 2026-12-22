@@ -485,10 +485,23 @@
                 }).join('');
 
                 let netBadge = '';
-                if (d.network && d.network.both_connected) {
-                    netBadge = '<span class="header-badge" style="color:var(--green); border-color:var(--green);">⚡ Dual-Homing (LAN + Wi-Fi)</span>';
+                const lanMbps = d.network ? Number(d.network.lan_link_speed_mbps || 0) : 0;
+                const slowLan = !!(d.network && d.network.lan_connected && ((lanMbps > 0 && lanMbps <= 100) || d.network.slow_lan_warning));
+                const lanTipParts = [];
+                if (d.network && d.network.lan_adapter) lanTipParts.push(d.network.lan_adapter);
+                if (d.network && d.network.lan_mac) lanTipParts.push('MAC: ' + d.network.lan_mac);
+                if (d.network && d.network.ip) lanTipParts.push('IP: ' + d.network.ip);
+                const lanTitleAttr = lanTipParts.length ? ` title="${escapeHtml(lanTipParts.join(' | '))}"` : '';
+
+                if (slowLan) {
+                    const slowColor = (lanMbps > 0 && lanMbps <= 10) ? 'var(--red)' : 'var(--yellow)';
+                    const slowIcon = (lanMbps > 0 && lanMbps <= 10) ? '🔴' : '🟠';
+                    const spdLabel = d.network.lan_speed || (lanMbps > 0 ? `${lanMbps} Mbps` : 'Spor LAN');
+                    netBadge = `<span class="header-badge" style="color:${slowColor}; border-color:${slowColor}; font-weight:700;"${lanTitleAttr}>${slowIcon} SPOR LAN (${escapeHtml(spdLabel)})</span>`;
+                } else if (d.network && d.network.both_connected) {
+                    netBadge = `<span class="header-badge" style="color:var(--green); border-color:var(--green);"${lanTitleAttr}>⚡ Dual-Homing (LAN + Wi-Fi)</span>`;
                 } else if (d.network && d.network.lan_connected) {
-                    netBadge = `<span class="header-badge" style="color:var(--green);">🔌 LAN (${escapeHtml(d.network.lan_speed || 'Kabl')})</span>`;
+                    netBadge = `<span class="header-badge" style="color:var(--green);"${lanTitleAttr}>🔌 LAN (${escapeHtml(d.network.lan_speed || 'Kabl')})</span>`;
                 } else if (d.network && d.network.wifi_connected) {
                     netBadge = `<span class="header-badge" style="color:var(--yellow);">📶 Wi-Fi (${escapeHtml(d.network.wifi_ssid || 'Bežično')})</span>`;
                 } else if (d.client_ip) {

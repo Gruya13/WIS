@@ -2872,7 +2872,10 @@ namespace WIS.UI
                 // Hardware
                 data["hw"] = BuildHardwarePayload();
 
-                // Network (IMP-123: filtriraj loopback 127.0.0.1 IP adresu)
+                // Network (IMP-123: filtriraj loopback 127.0.0.1 IP adresu; IMP-138: LAN brzina, adapter, MAC i alarm)
+                long lanMbps = _viewModel.LanLinkSpeedMbps;
+                bool lanConn = _viewModel.IsLanConnected;
+                bool wifiConn = _viewModel.IsWifiConnected;
                 var net = new Dictionary<string, object>
                 {
                     { "wifi_ssid", _viewModel.WifiSsid ?? "" },
@@ -2880,7 +2883,15 @@ namespace WIS.UI
                     { "connection_type", _viewModel.ConnectionType ?? "" },
                     { "nas_latency", _viewModel.NasLatency ?? "" },
                     { "nas_status", _viewModel.NasStatus ?? "" },
-                    { "downloaded_mb", _viewModel.DownloadedMb ?? "" }
+                    { "downloaded_mb", _viewModel.DownloadedMb ?? "" },
+                    { "lan_connected", lanConn },
+                    { "wifi_connected", wifiConn },
+                    { "both_connected", lanConn && wifiConn },
+                    { "lan_link_speed_mbps", lanMbps },
+                    { "lan_speed", lanMbps > 0 ? string.Format("{0} Mbps", lanMbps) : "" },
+                    { "lan_adapter", _viewModel.LanAdapterName ?? "" },
+                    { "lan_mac", _viewModel.LanMacAddress ?? "" },
+                    { "slow_lan_warning", lanConn && lanMbps > 0 && lanMbps <= 100 }
                 };
                 data["network"] = net;
 

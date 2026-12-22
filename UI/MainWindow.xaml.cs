@@ -12363,23 +12363,33 @@ namespace WIS.UI
                     catch { }
                 }
 
-                // 4. Mreža: IP Adresa Dodeljena od Rutera (NET-01 - provera na svake 2 sekunde)
+                // 4. Mreža: IP Adresa Dodeljena od Rutera (NET-01 - provera na svake 2 sekunde) + IMP-138 LAN brzina / MAC
                 string detectedIp = null;
                 string detectedConnType = null;
                 string detectedConnStatus = null;
                 Brush detectedConnBrush = null;
+                bool netProbeRan = false;
+                bool detectedLanUp = false;
+                bool detectedWifiUp = false;
+                long detectedLanMbps = 0;
+                string detectedLanAdapter = "";
+                string detectedLanMac = "";
                 _diagNetCounter++;
                 if (_diagNetCounter >= 2)
                 {
                     _diagNetCounter = 0;
+                    netProbeRan = true;
                     try
                     {
                         NetworkInterface[] nics = NetworkInterface.GetAllNetworkInterfaces();
                         foreach (NetworkInterface nic in nics)
                         {
                             if (nic.OperationalStatus != OperationalStatus.Up) continue;
-                            if (nic.NetworkInterfaceType != NetworkInterfaceType.Ethernet &&
-                                nic.NetworkInterfaceType != NetworkInterfaceType.Wireless80211) continue;
+                            bool isNicWifi = nic.NetworkInterfaceType == NetworkInterfaceType.Wireless80211;
+                            bool isNicLan = nic.NetworkInterfaceType == NetworkInterfaceType.Ethernet ||
+                                            nic.NetworkInterfaceType == NetworkInterfaceType.GigabitEthernet ||
+                                            nic.NetworkInterfaceType == NetworkInterfaceType.FastEthernetT;
+                            if (!isNicLan && !isNicWifi) continue;
 
                             IPInterfaceProperties props = nic.GetIPProperties();
                             if (props == null || props.GatewayAddresses == null || props.GatewayAddresses.Count == 0) continue;
@@ -12407,17 +12417,47 @@ namespace WIS.UI
                                     if (!IPAddress.IsLoopback(uni.Address) && !ipStr.StartsWith("169.254.") && !ipStr.StartsWith("0.0.0.0"))
                                     {
                                         detectedIp = ipStr;
-                                        if (nic.NetworkInterfaceType == NetworkInterfaceType.Wireless80211)
+                                        if (isNicWifi)
                                         {
+                                            detectedWifiUp = true;
                                             detectedConnType = LocalizationService.Get("WinNetWifiType", "Wi-Fi (Bežična mreža)");
                                             detectedConnStatus = LocalizationService.Get("WinNetWifiActive", "✓ Wi-Fi konekcija aktivna");
                                             detectedConnBrush = BaseViewModel.CreateFrozenBrush(46, 204, 113);
                                         }
                                         else
                                         {
-                                            detectedConnType = LocalizationService.Get("WinNetLanType", "Ethernet (LAN kabl)");
-                                            detectedConnStatus = LocalizationService.Get("WinNetLanActive", "✓ Ethernet (LAN) aktivan");
-                                            detectedConnBrush = BaseViewModel.CreateFrozenBrush(46, 204, 113);
+                                            detectedLanUp = true;
+                                            detectedLanMbps = nic.Speed > 0 ? (nic.Speed / 1000000L) : 0L;
+                                            detectedLanAdapter = nic.Description ?? "";
+                                            try
+                                            {
+                                                byte[] macBytes = nic.GetPhysicalAddress().GetAddressBytes();
+                                                if (macBytes != null && macBytes.Length > 0)
+                                                {
+                                                    detectedLanMac = BitConverter.ToString(macBytes).Replace("-", ":");
+                                                }
+                                            }
+                                            catch { }
+
+                                            detectedConnType = detectedLanMbps > 0
+                                                ? string.Format("{0} ({1} Mbps)", LocalizationService.Get("WinNetLanType", "Ethernet (LAN kabl)"), detectedLanMbps)
+                                                : LocalizationService.Get("WinNetLanType", "Ethernet (LAN kabl)");
+
+                                            if (detectedLanMbps > 0 && detectedLanMbps <= 10)
+                                            {
+                                                detectedConnStatus = string.Format("⚠ SPOR LAN ({0} Mbps) — proveri kabl/svič/adapter!", detectedLanMbps);
+                                                detectedConnBrush = BaseViewModel.CreateFrozenBrush(231, 76, 60);
+                                            }
+                                            else if (detectedLanMbps > 0 && detectedLanMbps <= 100)
+                                            {
+                                                detectedConnStatus = string.Format("⚠ Sporiji LAN ({0} Mbps)", detectedLanMbps);
+                                                detectedConnBrush = BaseViewModel.CreateFrozenBrush(245, 158, 11);
+                                            }
+                                            else
+                                            {
+                                                detectedConnStatus = LocalizationService.Get("WinNetLanActive", "✓ Ethernet (LAN) aktivan");
+                                                detectedConnBrush = BaseViewModel.CreateFrozenBrush(46, 204, 113);
+                                            }
                                         }
                                         break;
                                     }
@@ -12495,6 +12535,12 @@ namespace WIS.UI
                 string finalConn = detectedConnType;
                 string finalConnStatus = detectedConnStatus;
                 Brush finalConnBrush = detectedConnBrush;
+                bool dispatchNetProbeRan = netProbeRan;
+                bool dispatchLanUp = detectedLanUp;
+                bool dispatchWifiUp = detectedWifiUp;
+                long dispatchLanMbps = detectedLanMbps;
+                string dispatchLanAdapter = detectedLanAdapter;
+                string dispatchLanMac = detectedLanMac;
 
                 Dispatcher.BeginInvoke((Action)delegate
                 {
@@ -12617,6 +12663,14 @@ namespace WIS.UI
                     {
                         ViewModel.ConnectionStatusText = finalConnStatus;
                         ViewModel.ConnectionStatusBrush = finalConnBrush;
+                    }
+                    if (dispatchNetProbeRan)
+                    {
+                        ViewModel.LanAdapterName = dispatchLanAdapter;
+                        ViewModel.LanMacAddress = dispatchLanMac;
+                        ViewModel.IsWifiConnected = dispatchWifiUp;
+                        ViewModel.IsLanConnected = dispatchLanUp;
+                        ViewModel.LanLinkSpeedMbps = dispatchLanMbps;
                     }
                 });
 

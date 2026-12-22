@@ -2323,7 +2323,7 @@ namespace WIS.HwTest.Interop
         }
 
         /// <summary>
-        /// IMP-132: Snapshot stanja HKLM ConsentStore\location radi bezbednog privremenog omogućavanja i vraćanja posle WLAN skeniranja.
+        /// IMP-132 / IMP-132b: Snapshot stanja HKLM i HKCU ConsentStore\location (+ NonPackaged) radi bezbednog privremenog omogućavanja i vraćanja posle WLAN skeniranja.
         /// </summary>
         public class LocationConsentBackup
         {
@@ -2332,11 +2332,15 @@ namespace WIS.HwTest.Interop
             public string PreviousRootValue { get; set; }
             public bool HadNonPackagedValue { get; set; }
             public string PreviousNonPackagedValue { get; set; }
+            public bool HadHkcuRootValue { get; set; }
+            public string PreviousHkcuRootValue { get; set; }
+            public bool HadHkcuNonPackagedValue { get; set; }
+            public string PreviousHkcuNonPackagedValue { get; set; }
         }
 
         /// <summary>
-        /// IMP-132 (Win 11 24H2): Privremeno postavlja HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location -> Allow
-        /// radi pasivnog Wi-Fi RF skeniranja na starijim/ne-SetupComplete sesijama. Obavezno pozvati RestoreLocationConsent u finally bloku!
+        /// IMP-132 / IMP-132b (Win 11 24H2): Privremeno postavlja HKLM i HKCU ConsentStore\location (+ NonPackaged) -> Allow
+        /// radi pasivnog Wi-Fi RF skeniranja. Obavezno pozvati RestoreLocationConsent u finally bloku!
         /// </summary>
         public static LocationConsentBackup TryTemporarilyAllowLocationConsent()
         {
@@ -2383,13 +2387,51 @@ namespace WIS.HwTest.Interop
                         }
                     }
                 }
+
+                try
+                {
+                    using (Microsoft.Win32.RegistryKey hkcu = Microsoft.Win32.RegistryKey.OpenBaseKey(
+                        Microsoft.Win32.RegistryHive.CurrentUser, regView))
+                    {
+                        using (Microsoft.Win32.RegistryKey rootKey = hkcu.CreateSubKey(rootSubKey))
+                        {
+                            if (rootKey != null)
+                            {
+                                object prev = rootKey.GetValue("Value");
+                                if (prev != null)
+                                {
+                                    backup.HadHkcuRootValue = true;
+                                    backup.PreviousHkcuRootValue = prev.ToString();
+                                }
+                                rootKey.SetValue("Value", "Allow", Microsoft.Win32.RegistryValueKind.String);
+                                backup.Applied = true;
+                            }
+                        }
+
+                        using (Microsoft.Win32.RegistryKey nonPkgKey = hkcu.CreateSubKey(nonPkgSubKey))
+                        {
+                            if (nonPkgKey != null)
+                            {
+                                object prev = nonPkgKey.GetValue("Value");
+                                if (prev != null)
+                                {
+                                    backup.HadHkcuNonPackagedValue = true;
+                                    backup.PreviousHkcuNonPackagedValue = prev.ToString();
+                                }
+                                nonPkgKey.SetValue("Value", "Allow", Microsoft.Win32.RegistryValueKind.String);
+                                backup.Applied = true;
+                            }
+                        }
+                    }
+                }
+                catch { }
             }
             catch { }
             return backup;
         }
 
         /// <summary>
-        /// IMP-132: Bezbedno vraća prethodnu vrednost HKLM ConsentStore\location nakon privremenog WLAN RF skeniranja.
+        /// IMP-132 / IMP-132b: Bezbedno vraća prethodnu vrednost HKLM i HKCU ConsentStore\location (+ NonPackaged) nakon privremenog WLAN RF skeniranja.
         /// </summary>
         public static void RestoreLocationConsent(LocationConsentBackup backup)
         {
@@ -2436,6 +2478,44 @@ namespace WIS.HwTest.Interop
                         }
                     }
                 }
+
+                try
+                {
+                    using (Microsoft.Win32.RegistryKey hkcu = Microsoft.Win32.RegistryKey.OpenBaseKey(
+                        Microsoft.Win32.RegistryHive.CurrentUser, regView))
+                    {
+                        using (Microsoft.Win32.RegistryKey rootKey = hkcu.OpenSubKey(rootSubKey, true))
+                        {
+                            if (rootKey != null)
+                            {
+                                if (backup.HadHkcuRootValue)
+                                {
+                                    rootKey.SetValue("Value", backup.PreviousHkcuRootValue ?? "", Microsoft.Win32.RegistryValueKind.String);
+                                }
+                                else
+                                {
+                                    try { rootKey.DeleteValue("Value", false); } catch { }
+                                }
+                            }
+                        }
+
+                        using (Microsoft.Win32.RegistryKey nonPkgKey = hkcu.OpenSubKey(nonPkgSubKey, true))
+                        {
+                            if (nonPkgKey != null)
+                            {
+                                if (backup.HadHkcuNonPackagedValue)
+                                {
+                                    nonPkgKey.SetValue("Value", backup.PreviousHkcuNonPackagedValue ?? "", Microsoft.Win32.RegistryValueKind.String);
+                                }
+                                else
+                                {
+                                    try { nonPkgKey.DeleteValue("Value", false); } catch { }
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
             }
             catch { }
         }

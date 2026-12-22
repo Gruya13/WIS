@@ -4325,6 +4325,11 @@ namespace WIS.UI
         private string _nasStatus = LocalizationService.Get("MdlConnecting", "Povezivanje...");
         private string _downloadedMb = "0 MB";
         private Brush _networkStatusBrush = CreateFrozenBrush(46, 204, 113);
+        private bool _isLanConnected = false;
+        private bool _isWifiConnected = false;
+        private long _lanLinkSpeedMbps = 0;
+        private string _lanAdapterName = "";
+        private string _lanMacAddress = "";
 
         public string WifiSsid { get { return _wifiSsid; } set { SetProperty(ref _wifiSsid, value); } }
         public string IpAddress { get { return _ipAddress; } set { SetProperty(ref _ipAddress, value); } }
@@ -4336,6 +4341,11 @@ namespace WIS.UI
         public string NasStatus { get { return _nasStatus; } set { SetProperty(ref _nasStatus, value); } }
         public string DownloadedMb { get { return _downloadedMb; } set { SetProperty(ref _downloadedMb, value); } }
         public Brush NetworkStatusBrush { get { return _networkStatusBrush; } set { SetProperty(ref _networkStatusBrush, value); } }
+        public bool IsLanConnected { get { return _isLanConnected; } set { if (SetProperty(ref _isLanConnected, value)) RebuildOverviewAlerts(); } }
+        public bool IsWifiConnected { get { return _isWifiConnected; } set { SetProperty(ref _isWifiConnected, value); } }
+        public long LanLinkSpeedMbps { get { return _lanLinkSpeedMbps; } set { if (SetProperty(ref _lanLinkSpeedMbps, value)) RebuildOverviewAlerts(); } }
+        public string LanAdapterName { get { return _lanAdapterName; } set { SetProperty(ref _lanAdapterName, value); } }
+        public string LanMacAddress { get { return _lanMacAddress; } set { SetProperty(ref _lanMacAddress, value); } }
 
         // ------------------ PRED-START KARTICA (SERVIS SPREMAN) ------------------
         private bool _isServiceReadyVisible = true;
@@ -5678,6 +5688,20 @@ namespace WIS.UI
             if (OverviewAlerts == null) return;
 
             var items = new List<OverviewAlertItem>();
+
+            // 0. IMP-138: Uočljiv alarm kada je fizički LAN degradiran na 10 Mbps ili 100 Mbps
+            if (_isLanConnected && _lanLinkSpeedMbps > 0 && _lanLinkSpeedMbps <= 100)
+            {
+                string lanSev = _lanLinkSpeedMbps <= 10 ? "CRITICAL" : "WARNING";
+                string lanTitle = string.Format("SPOR LAN LINK ({0} Mbps)", _lanLinkSpeedMbps);
+                var lanParts = new List<string>();
+                if (!string.IsNullOrWhiteSpace(_lanAdapterName)) lanParts.Add(_lanAdapterName);
+                if (!string.IsNullOrWhiteSpace(_lanMacAddress)) lanParts.Add("MAC: " + _lanMacAddress);
+                if (!string.IsNullOrWhiteSpace(_ipAddress) && _ipAddress != "N/A") lanParts.Add("IP: " + _ipAddress);
+                string lanDetail = (lanParts.Count > 0 ? string.Join(" • ", lanParts.ToArray()) + " — " : "") +
+                    "Proveri LAN kabl, port na sviču ili USB-LAN adapter!";
+                items.Add(OverviewAlertItem.Create("slow_lan", lanSev, lanTitle, lanDetail, "network"));
+            }
 
             // 1. Termalno upozorenje / pregrevanje i trotlovanje
             if (_emergencyAbortTriggered || _cpuTemp >= 88.0f || _gpuTemp >= 88.0f || _ssdTemp >= 72.0f)

@@ -83,6 +83,10 @@ try {
         }
 
         if ($hasNet) {
+            # IMP-138: I u Fast-Pass rezimu ugasi EEE/GreenEthernet/PowerSaving na LAN adapteru i proveri 10/100 Mbps
+            if (Get-Command Optimize-WisLanAdapterPowerSettings -ErrorAction SilentlyContinue) {
+                Optimize-WisLanAdapterPowerSettings
+            }
             $adapterDesc = $activeAdapters[0].InterfaceDescription
             $ipAddr = $validIp.IPAddress
 

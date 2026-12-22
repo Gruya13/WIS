@@ -560,12 +560,152 @@ function Optimize-ServisNetworkStack {
             $global:LASTEXITCODE = 0
         }
 
+        # 4. IMP-138: Gasenje Realtek/Intel LAN EEE / Green Ethernet / Power Saving opcija i provera 10/100 Mbps degradacije
+        Optimize-WisLanAdapterPowerSettings
+
         if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
             Write-ServisLog "Mrezni stek i SMB klijent su uspesno optimizovani za mrezno ubrzanje." -Level "SUCCESS" -Component "Network"
         }
     } catch {
         if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
             Write-ServisLog "Greska pri optimizaciji mreznog steka: $($_.Exception.Message)" -Level "WARN" -Component "Network"
+        }
+    } finally {
+        $global:LASTEXITCODE = 0
+    }
+}
+
+function Optimize-WisLanAdapterPowerSettings {
+    <#
+    .SYNOPSIS
+        IMP-138: Gasi EEE, Green Ethernet, Power Saving i Auto-Disable Gigabit na fizickim LAN adapterima
+        (resava pad na 10 Mbps na HP Realtek/USB-LAN karticama) i prijavljuje spor LAN link (<=100 Mbps).
+    .COMPATIBILITY
+        Windows PowerShell 5.1+
+    #>
+    [CmdletBinding()]
+    param()
+
+    try {
+        if (-not (Get-Command Get-NetAdapter -ErrorAction SilentlyContinue)) { return }
+        $physNics = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object {
+            $_.Status -eq 'Up' -and
+            $_.InterfaceDescription -notmatch 'Wi-Fi|WiFi|Wireless|WLAN|Bluetooth|Virtual|Hyper-V|TAP|VPN|Loopback'
+        })
+        if (-not $physNics -or $physNics.Count -eq 0) { return }
+
+        $powerKeywords = @(
+            '*EEE', 'EEE', 'Energy-Efficient Ethernet', 'Energy Efficient Ethernet', 'AdvancedEEE',
+            'GreenEthernet', 'Green Ethernet',
+            'PowerSavingMode', 'Power Saving Mode',
+            'AutoDisableGigabit', 'Auto Disable Gigabit',
+            'GigabitLite', 'Gigabit Lite',
+            'ULPMode', 'Ultra Low Power Mode',
+            'ReduceSpeedOnPowerDown', 'Reduce Speed On Power Down'
+        )
+
+        foreach ($nic in $physNics) {
+            $nicName = $nic.Name
+            $nicDesc = $nic.InterfaceDescription
+            $nicMac = $nic.MacAddress
+            $speedBps = 0
+            try { $speedBps = [int64]$nic.LinkSpeed } catch {}
+            $speedMbps = 0
+            if ($nic.LinkSpeed -match '(\d+(?:\.\d+)?)\s*Gbps') {
+                $speedMbps = [int]([double]$Matches[1] * 1000)
+            } elseif ($nic.LinkSpeed -match '(\d+(?:\.\d+)?)\s*Mbps') {
+                $speedMbps = [int]([double]$Matches[1])
+            } elseif ($nic.Speed -and [int64]$nic.Speed -gt 0) {
+                $speedMbps = [int]([int64]$nic.Speed / 1000000)
+            }
+
+            $wasSlow = ($speedMbps -gt 0 -and $speedMbps -le 100)
+            $changedProps = @()
+
+            if (Get-Command Get-NetAdapterAdvancedProperty -ErrorAction SilentlyContinue) {
+                $advProps = @(Get-NetAdapterAdvancedProperty -Name $nicName -ErrorAction SilentlyContinue)
+                foreach ($prop in $advProps) {
+                    $rk = [string]$prop.RegistryKeyword
+                    $dn = [string]$prop.DisplayName
+                    $matched = $false
+                    foreach ($kw in $powerKeywords) {
+                        if (($rk -and ($rk -ieq $kw -or $rk -like "*$kw*")) -or ($dn -and ($dn -ieq $kw -or $dn -like "*$kw*"))) {
+                            $matched = $true
+                            break
+                        }
+                    }
+                    if (-not $matched) { continue }
+
+                    $curDisp = ([string]$prop.DisplayValue).Trim()
+                    $curReg = ([string]$prop.RegistryValue).Trim()
+                    if ($curDisp -match '^(Disabled|Off|0)$' -or $curReg -eq '0') { continue }
+
+                    try {
+                        if ($wasSlow) {
+                            # Kod vec degradiranog 10/100 Mbps linka dozvoljavamo kratak re-negotiation adaptera
+                            Set-NetAdapterAdvancedProperty -Name $nicName -RegistryKeyword $rk -RegistryValue 0 -ErrorAction Stop
+                        } else {
+                            Set-NetAdapterAdvancedProperty -Name $nicName -RegistryKeyword $rk -RegistryValue 0 -NoRestart -ErrorAction Stop
+                        }
+                        $changedProps += $rk
+                    } catch {
+                        try {
+                            if ($wasSlow) {
+                                Set-NetAdapterAdvancedProperty -Name $nicName -DisplayName $dn -DisplayValue "Disabled" -ErrorAction SilentlyContinue
+                            } else {
+                                Set-NetAdapterAdvancedProperty -Name $nicName -DisplayName $dn -DisplayValue "Disabled" -NoRestart -ErrorAction SilentlyContinue
+                            }
+                            $changedProps += $dn
+                        } catch {}
+                    }
+                }
+            }
+
+            if ($changedProps.Count -gt 0) {
+                $propList = ($changedProps | Select-Object -Unique) -join ", "
+                if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
+                    Write-ServisLog "[IMP-138] LAN power-saving/EEE iskljucen na '$nicDesc' [$nicMac]: $propList" -Level "INFO" -Component "Network"
+                }
+                if ($wasSlow) {
+                    Start-Sleep -Seconds 3
+                    try {
+                        $nicAfter = Get-NetAdapter -Name $nicName -ErrorAction SilentlyContinue
+                        if ($nicAfter) {
+                            $afterMbps = 0
+                            if ($nicAfter.LinkSpeed -match '(\d+(?:\.\d+)?)\s*Gbps') {
+                                $afterMbps = [int]([double]$Matches[1] * 1000)
+                            } elseif ($nicAfter.LinkSpeed -match '(\d+(?:\.\d+)?)\s*Mbps') {
+                                $afterMbps = [int]([double]$Matches[1])
+                            }
+                            if ($afterMbps -gt $speedMbps) {
+                                if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
+                                    Write-ServisLog "[IMP-138] LAN link na '$nicDesc' [$nicMac] oporavljen: ${speedMbps} Mbps -> ${afterMbps} Mbps!" -Level "SUCCESS" -Component "Network"
+                                }
+                                $speedMbps = $afterMbps
+                            }
+                        }
+                    } catch {}
+                }
+            }
+
+            if ($speedMbps -gt 0 -and $speedMbps -le 100) {
+                $nicIp = ""
+                try {
+                    $ipObj = Get-NetIPAddress -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.)' } | Select-Object -First 1
+                    if ($ipObj) { $nicIp = $ipObj.IPAddress }
+                } catch {}
+                $warnMsg = "[IMP-138] SPOR LAN LINK (${speedMbps} Mbps): $nicDesc [MAC: $nicMac, IP: $nicIp] — proveri LAN kabl, port na svicu ili USB-LAN adapter!"
+                if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
+                    Write-ServisLog $warnMsg -Level "WARN" -Component "Network"
+                }
+                if (Get-Command Send-IpcLog -ErrorAction SilentlyContinue) {
+                    Send-IpcLog -Message $warnMsg -Level "WARN" -Tag "[LAN_SPEED]" -Phase 1
+                }
+            }
+        }
+    } catch {
+        if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
+            Write-ServisLog "[IMP-138] Upozorenje u Optimize-WisLanAdapterPowerSettings: $($_.Exception.Message)" -Level "WARN" -Component "Network"
         }
     } finally {
         $global:LASTEXITCODE = 0
@@ -1238,6 +1378,7 @@ Export-ModuleMember -Function `
     Connect-ServisWifi, `
     Install-FallbackNetworkDrivers, `
     Optimize-ServisNetworkStack, `
+    Optimize-WisLanAdapterPowerSettings, `
     Initialize-ServisNetwork, `
     Initialize-ServisHubFastPass, `
     Wait-ForNetworkConnection, `

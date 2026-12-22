@@ -866,6 +866,10 @@ namespace WIS.HwTest.Core
                 string lanInfo = "Nema";
                 bool anyUp = false;
                 bool wifiUp = false;
+                bool lanUp = false;
+                long lanLinkSpeedMbps = 0;
+                string lanAdapterName = "";
+                string lanMacAddress = "";
                 string gatewayIp = "";
 
                 // 1. Provera WMI Device Manager error kodova na fizičkim mrežnim adapterima
@@ -959,6 +963,25 @@ namespace WIS.HwTest.Core
                     else if (isLan)
                     {
                         lanCount++;
+                        if (up)
+                        {
+                            lanUp = true;
+                            if (mbps > 0 && (lanLinkSpeedMbps == 0 || mbps < lanLinkSpeedMbps))
+                            {
+                                lanLinkSpeedMbps = mbps;
+                                lanAdapterName = ni.Description ?? "";
+                                try
+                                {
+                                    byte[] mb = ni.GetPhysicalAddress().GetAddressBytes();
+                                    if (mb != null && mb.Length > 0) lanMacAddress = BitConverter.ToString(mb).Replace("-", ":");
+                                }
+                                catch { }
+                            }
+                            else if (string.IsNullOrEmpty(lanAdapterName))
+                            {
+                                lanAdapterName = ni.Description ?? "";
+                            }
+                        }
                         if (lanInfo == "Nema" || up)
                             lanInfo = up ? string.Format("{0} Mbps", mbps) : HwTestLocalization.Pick("Spreman", "就绪");
                     }
@@ -1077,6 +1100,9 @@ namespace WIS.HwTest.Core
 
                 res.Details["wifi_adapters"] = wifiCount;
                 res.Details["lan_adapters"] = lanCount;
+                res.Details["lan_link_speed_mbps"] = lanLinkSpeedMbps;
+                if (!string.IsNullOrEmpty(lanAdapterName)) res.Details["lan_adapter"] = lanAdapterName;
+                if (!string.IsNullOrEmpty(lanMacAddress)) res.Details["lan_mac"] = lanMacAddress;
                 res.Details["wifi_visible_networks"] = wifiVisibleNetworks;
                 res.Details["wifi_max_signal_pct"] = wifiMaxSignalPct;
                 res.Details["wifi_hw_radio_off"] = hwRadioOff;
@@ -1151,6 +1177,7 @@ namespace WIS.HwTest.Core
                 bool weakWifiAntenna = weakServiceSignal || weakSurroundingSignal;
                 bool missing5GhzBand = (wifiCount > 0 && !locationBlockedWifiScan && wifiSupports5Ghz && wifi24GhzCount > 0 && wifi5GhzCount == 0 && wifi6GhzCount == 0);
                 bool missingServiceSsid = (wifiCount > 0 && !locationBlockedWifiScan && !string.IsNullOrEmpty(serviceSsid) && !serviceSsidFound && (wifiBssidCount > 0 || wifiVisibleNetworks > 0));
+                bool slowLanLinkWarn = (lanUp && lanLinkSpeedMbps > 0 && lanLinkSpeedMbps <= 100);
 
                 if (pnpErrors.Count > 0 || (btPresent && !btOk) || radioOff || noWifiSignalFail)
                 {
@@ -1169,11 +1196,14 @@ namespace WIS.HwTest.Core
                     res.Status = TestStatus.Fail;
                     res.Reason = HwTestLocalization.Pick("Nije pronađen nijedan fizički Wi-Fi ili LAN adapter (fali drajver ili kvar kartice)", "未找到任何物理 Wi-Fi 或 LAN 适配器 (缺少驱动或网卡故障)");
                 }
-                else if (weakWifiAntenna || missing5GhzBand || missingServiceSsid || wifiScanBlockedWarn || !anyUp || !hubOk)
+                else if (weakWifiAntenna || missing5GhzBand || missingServiceSsid || wifiScanBlockedWarn || slowLanLinkWarn || !anyUp || !hubOk)
                 {
                     res.Status = TestStatus.Pass;
                     res.HasWarning = true;
                     List<string> warns = new List<string>();
+                    if (slowLanLinkWarn)
+                        warns.Add(HwTestLocalization.PickFormat("SPOR LAN LINK ({0} Mbps): {1}{2} — proverite LAN kabl, port na sviču ili USB-LAN adapter", "LAN 链路速率过低 ({0} Mbps): {1}{2} — 请检查网线、交换机端口或 USB-LAN 适配器",
+                            lanLinkSpeedMbps, string.IsNullOrEmpty(lanAdapterName) ? "Ethernet" : lanAdapterName, string.IsNullOrEmpty(lanMacAddress) ? "" : " [" + lanMacAddress + "]"));
                     if (wifiScanBlockedWarn)
                         warns.Add(HwTestLocalization.Pick("Windows Location politika blokira Wi-Fi skeniranje (DisableLocation / ERROR_ACCESS_DENIED) — provera okolnih Wi-Fi mreža nije moguća bez Location pristupa", "Windows 定位策略阻止了 Wi-Fi 扫描 (DisableLocation / ERROR_ACCESS_DENIED) — 没有定位权限无法检测周围 Wi-Fi 网络"));
                     if (weakServiceSignal)

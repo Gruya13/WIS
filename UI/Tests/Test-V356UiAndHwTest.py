@@ -337,6 +337,11 @@ namespace WIS.UI
         public string NasLatency { get; set; }
         public string NasStatus { get; set; }
         public string DownloadedMb { get; set; }
+        public bool IsLanConnected { get; set; }
+        public bool IsWifiConnected { get; set; }
+        public long LanLinkSpeedMbps { get; set; }
+        public string LanAdapterName { get; set; }
+        public string LanMacAddress { get; set; }
         public int DiskWear { get; set; }
         public string SmartStatus { get; set; }
         public int BatteryHealth { get; set; }
