@@ -68,29 +68,41 @@ except Exception:
 FORBIDDEN_DRIVER_EXTENSIONS = tuple(_FORBIDDEN_MODEL_PACK_EXTENSIONS)
 _IGNORED_INBOX_INFS = frozenset({"prnms009.inf", "autorun.inf"})
 
-# IMP-113: Stroga crna lista za Class=Firmware, Firmware ClassGuid i firmware/CFU INF/Catalog obrasce iz harvest izvora
-BLOCKED_HARVEST_FIRMWARE_CLASSES = frozenset({"firmware"})
-BLOCKED_HARVEST_FIRMWARE_CLASS_GUIDS = frozenset({
+# IMP-113 / IMP-134 (Opcija A): Stroga crna lista za 0% Firmware u Driver Pool-u iz SVIH izvora
+# (harvest, oem_pack i ms_catalog): Class=Firmware, Firmware ClassGuid, UEFI\RES_* HWID-ovi
+# i poznati CFU/FwUpdate INF/Catalog obrasci.
+# VAŽNO: RAM-loaded mikro-firmware u Net/Bluetooth/MEDIA/System klasama (Intel Wi-Fi/BT, SST) NIJE blokiran.
+BLOCKED_FIRMWARE_CLASSES = frozenset({"firmware"})
+BLOCKED_HARVEST_FIRMWARE_CLASSES = BLOCKED_FIRMWARE_CLASSES
+BLOCKED_FIRMWARE_CLASS_GUIDS = frozenset({
     "f2e7dd72-6468-4e36-b6f1-6488f42c1b52",
 })
-BLOCKED_HARVEST_FIRMWARE_INF_PATTERNS: Tuple[str, ...] = (
+BLOCKED_HARVEST_FIRMWARE_CLASS_GUIDS = BLOCKED_FIRMWARE_CLASS_GUIDS
+BLOCKED_FIRMWARE_INF_PATTERNS: Tuple[str, ...] = (
     "surfaceuefi*.inf",
     "surfacesam*.inf",
     "surfaceme*.inf",
     "surfacetouchpadprocessorupdate*.inf",
     "surfacecfuoverhid*.inf",
     "surfacestoragefwupdate*.inf",
+    "prspbdrv*.inf",
     "*fwupdate*.inf",
 )
-BLOCKED_HARVEST_FIRMWARE_CATALOG_PATTERNS: Tuple[str, ...] = (
+BLOCKED_HARVEST_FIRMWARE_INF_PATTERNS = BLOCKED_FIRMWARE_INF_PATTERNS
+BLOCKED_FIRMWARE_CATALOG_PATTERNS: Tuple[str, ...] = (
     "surfaceuefi*",
     "surfacesam*",
     "surfaceme*",
     "surfacetouchpadprocessorupdate*",
     "surfacecfuoverhid*",
     "surfacestoragefwupdate*",
+    "prspbdrv*",
     "*fwupdate*",
 )
+BLOCKED_HARVEST_FIRMWARE_CATALOG_PATTERNS = BLOCKED_FIRMWARE_CATALOG_PATTERNS
+
+_DCH_EXTENSION_CLASS_GUID = "e2f84ce7-8efa-411c-aa69-97454ca4cb57"
+_DCH_SOFTWARE_COMPONENT_CLASS_GUID = "5c4c3332-344d-483c-8739-259e934c9cc8"
 
 MAX_ARCHIVE_FILE_BYTES = int(os.environ.get("SERVIS_POOL_MAX_ARCHIVE_BYTES", str(16 * 1024 ** 3)))
 MAX_ARCHIVE_UNPACKED_BYTES = int(os.environ.get("SERVIS_POOL_MAX_UNPACKED_BYTES", str(24 * 1024 ** 3)))
@@ -102,25 +114,72 @@ _SOURCE_PRIORITY = {
     "harvest": 1,
 }
 
-# Strogi 4-delni SUBSYS match (VEN + DEV + 8-hex SUBSYS) za IMP-89
+# Strogi 4-delni SUBSYS match (VEN + DEV + 8-hex SUBSYS) za IMP-89 / IMP-136
 _STRICT_SUBSYS_RE = re.compile(r"VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}&SUBSYS_[0-9A-F]{8}", re.IGNORECASE)
 _OS_BUILD_NUM_RE = re.compile(r"(?<!\d)(1904\d|22\d{3}|26\d{3}|27\d{3}|28\d{3})(?!\d)")
 _COMPONENT_IDS_LINE_RE = re.compile(r"(?im)^\s*ComponentIDs\s*=\s*(.+)$")
 
-# Prepoznavanje HWID stringova unutar .inf datoteka (PCI, USB, Audio, ACPI, HID, NVMe, SCSI, SD, I2C/SPI, SWC)
+# IMP-134: UEFI\RES_* firmware HWID obrazac (Windows ESRT / Capsule Firmware)
+_BLOCKED_FIRMWARE_HWID_RE = re.compile(r"(?i)(?:^|[^A-Za-z0-9_])(UEFI\\RES_[A-Z0-9_{}-]{2,96})")
+
+# IMP-135: Stroga lista pravih PnP/ACPI prefiksa za *XXXX HWID-ove (isključuje NDI ključeve tipa *physical, *tcpcheck)
+_STAR_PNP_PREFIXES = (
+    "PNP|INTC|INT|ACPI|IBM|LEN|HPQ|HPN|DLL|DEL|SYNA|SYN|ETD|ELAN|ELN|"
+    "SMO|NTC|IFX|MSHW|MSF|ALPS|ALP|AMDI|AMD|WCOM|WEC|ATK|ASUS|FUJ|BOSC|"
+    "QCOM|NVDA|RTK|CSC|ESSX|ESS|CIRR|MAX|TEXA|GDIX|GDX|FTSC|GXTP"
+)
+_STRICT_STAR_PNP_RE = re.compile(
+    rf"^\*(?:(?:{_STAR_PNP_PREFIXES})[0-9A-F]{{4}}|ACPI(?=[0-9A-Z]*\d)[0-9A-Z]{{4}})$",
+    re.IGNORECASE,
+)
+
+# Prepoznavanje HWID stringova unutar .inf datoteka (PCI, USB, Audio, ACPI, strogi *PnP, HID, NVMe, SCSI, SD, I2C/SPI, SWC, UEFI\RES_)
 _POOL_INF_HWID_RE = re.compile(
     r"(?i)(?:^|[^A-Za-z0-9_])("
     r"(?:PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}(?:&SUBSYS_[0-9A-F]{8})?(?:&REV_[0-9A-F]{2,4})?)"
     r"|(?:USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}(?:&REV_[0-9A-F]{2,4})?(?:&MI_[0-9A-F]{2})?)"
     r"|(?:(?:HDAUDIO|INTELAUDIO)\\FUNC_\d+&VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}(?:&SUBSYS_[0-9A-F]{8})?(?:&REV_[0-9A-F]{2,4})?)"
     r"|(?:ACPI\\VEN_[A-Z0-9_]{3,6}&DEV_[A-Z0-9_]{3,6})"
-    r"|(?:ACPI\\[A-Z]{3,4}[0-9A-Z]{4})"
-    r"|(?:\*[A-Z]{3,4}[0-9A-Z]{4})"
+    r"|(?:ACPI\\[A-Z]{3,4}[0-9A-F]{4}(?![A-Za-z0-9_]))"
+    rf"|(?:\*(?:(?:{_STAR_PNP_PREFIXES})[0-9A-F]{{4}}|ACPI(?=[0-9A-Z]*\d)[0-9A-Z]{{4}})(?![A-Za-z0-9_]))"
     r"|(?:HID\\(?:VID_[0-9A-F]{4}&PID_[0-9A-F]{4}|VEN_[A-Z0-9_]{3,6}&DEV_[A-Z0-9_]{3,6})(?:&REV_[0-9A-F]{2,4})?(?:&MI_[0-9A-F]{2})?(?:&COL[0-9A-F]{2})?)"
     r"|(?:(?:BTHENUM|DISPLAY|SCSI|NVME|SD|I2C|SPI)\\[A-Z0-9_&.-]{4,64})"
     r"|(?:SWC\\[A-Z0-9_&.{}-]{3,96})"
+    r"|(?:UEFI\\RES_[A-Z0-9_{}-]{2,96})"
     r")"
 )
+
+_IGNORED_HWID_SECTIONS_EXACT = frozenset({
+    "version", "strings", "manufacturer", "destinationdirs", "defaultdestdir",
+    "sourcedisksnames", "sourcedisksfiles", "controlflags", "classinstall32",
+    "addreg", "delreg", "copyfiles", "delfiles", "renfiles",
+})
+_IGNORED_HWID_SECTION_SUFFIXES = (
+    ".addreg", ".delreg", ".reg", ".ndi", ".copyfiles", ".delfiles",
+    ".services", ".eventlog", ".logconfig", ".coinstallers",
+    ".interfaces", ".wmi", ".hw", ".security", ".components",
+)
+
+
+def is_valid_pool_hwid(hwid: str) -> bool:
+    """
+    Proverava da li je HWID validan za Driver Pool indeks (IMP-135):
+    - Odbija prazne, `ROOT\\*`, `SWD\\*` i `UEFI\\RES_*` (firmware) ID-ove.
+    - Za `*...` ID-ove dozvoljava isključivo prave ACPI/PnP ID-ove (`_STRICT_STAR_PNP_RE`),
+      čime se odbacuju lažni NDI registry ključevi (`*physical`, `*tcpcheck`, `*mediatyp`, itd.).
+    """
+    norm = re.sub(r"\\+", r"\\", str(hwid or "").strip()).upper()
+    if not norm:
+        return False
+    if norm.startswith(("ROOT\\", "SWD\\", "UEFI\\RES_")):
+        return False
+    if norm.startswith("*"):
+        return bool(_STRICT_STAR_PNP_RE.match(norm))
+    if "\\" in norm:
+        return True
+    if re.match(r"^(?:VEN_[A-Z0-9_]{3,6}&DEV_[A-Z0-9_]{3,6}|VID_[0-9A-F]{4}&PID_[0-9A-F]{4})$", norm):
+        return True
+    return False
 
 
 def is_blocked_firmware_inf(
@@ -128,38 +187,46 @@ def is_blocked_firmware_inf(
     driver_class: str = "",
     class_guid: str = "",
     catalog_files: Optional[Sequence[str]] = None,
+    hwids: Optional[Sequence[str]] = None,
 ) -> bool:
     """
     Vraća True ako INF paket pripada `Class=Firmware`, Windows Firmware `ClassGuid`
-    (`f2e7dd72-6468-4e36-b6f1-6488f42c1b52`), ili poznatom firmware/CFU INF/Catalog obrascu
-    (`SurfaceUEFI*`, `SurfaceSAM*`, `SurfaceME*`, `SurfaceTouchPadProcessorUpdate*`,
-    `SurfaceCFUOverHid*`, `SurfaceStorageFwUpdate*`, `*FwUpdate*`).
+    (`f2e7dd72-6468-4e36-b6f1-6488f42c1b52`), `UEFI\\RES_*` HWID-u, ili poznatom firmware/CFU
+    INF/Catalog obrascu (`SurfaceUEFI*`, `SurfaceSAM*`, `SurfaceME*`,
+    `SurfaceTouchPadProcessorUpdate*`, `SurfaceCFUOverHid*`, `SurfaceStorageFwUpdate*`,
+    `PRSpbDrv*`, `*FwUpdate*`).
+    NE blokira RAM-loaded mikro-firmware unutar `Net`, `Bluetooth`, `MEDIA`, `System` klasa.
     """
     cls_norm = str(driver_class or "").strip().lower()
-    if cls_norm in BLOCKED_HARVEST_FIRMWARE_CLASSES:
+    if cls_norm in BLOCKED_FIRMWARE_CLASSES:
         return True
     guid_norm = str(class_guid or "").strip().strip("{}").strip().lower()
-    if guid_norm and guid_norm in BLOCKED_HARVEST_FIRMWARE_CLASS_GUIDS:
+    if guid_norm and guid_norm in BLOCKED_FIRMWARE_CLASS_GUIDS:
         return True
     base = os.path.basename(str(inf_name or "").strip()).lower()
-    if base and any(fnmatch.fnmatchcase(base, pat) for pat in BLOCKED_HARVEST_FIRMWARE_INF_PATTERNS):
+    if base and any(fnmatch.fnmatchcase(base, pat) for pat in BLOCKED_FIRMWARE_INF_PATTERNS):
         return True
     if catalog_files:
         for cat_item in catalog_files:
             cat_base = os.path.basename(str(cat_item or "").strip()).lower()
-            if cat_base and any(fnmatch.fnmatchcase(cat_base, pat) for pat in BLOCKED_HARVEST_FIRMWARE_CATALOG_PATTERNS):
+            if cat_base and any(fnmatch.fnmatchcase(cat_base, pat) for pat in BLOCKED_FIRMWARE_CATALOG_PATTERNS):
+                return True
+    if hwids:
+        for hw in hwids:
+            hw_norm = re.sub(r"\\+", r"\\", str(hw or "").strip()).upper()
+            if hw_norm.startswith("UEFI\\RES_"):
                 return True
     return False
 
 
 def _quick_inf_header_is_blocked_firmware(inf_fp: str) -> bool:
     """
-    Brza provera [Version] zaglavlja .inf fajla (prvih 16 KiB bez HWID regex skeniranja):
-    proverava Class=Firmware, Firmware ClassGuid i CatalogFile firmware/CFU obrasce.
+    Brza provera [Version] zaglavlja i UEFI\\RES_* obrazaca u .inf fajlu (prvih 64 KiB):
+    proverava Class=Firmware, Firmware ClassGuid, CatalogFile firmware/CFU obrasce i UEFI\\RES_*.
     """
     try:
         with open(inf_fp, "rb") as f:
-            raw = f.read(16384)
+            raw = f.read(65536)
     except OSError:
         return False
     if not raw:
@@ -174,6 +241,9 @@ def _quick_inf_header_is_blocked_firmware(inf_fp: str) -> bool:
         text = raw.decode("utf-16-le", errors="ignore")
     else:
         text = raw.decode("utf-8", errors="ignore")
+
+    if _BLOCKED_FIRMWARE_HWID_RE.search(text):
+        return True
 
     in_version = False
     drv_cls = ""
@@ -208,33 +278,25 @@ def _quick_inf_header_is_blocked_firmware(inf_fp: str) -> bool:
     )
 
 
-def is_blocked_harvest_firmware_package(
+def is_blocked_firmware_package(
     pmeta: Optional[Dict[str, Any]],
     pkg_dir: Optional[str] = None,
     force_harvest: bool = False,
 ) -> bool:
     """
-    Proverava da li je paket iz `harvest` izvora (bez `oem_pack`) blokirani firmware/CFU paket
-    po metapodacima (`inf_name`, `driver_class`, `class_guid`, `catalog_files`) ili stvarnim
-    `.inf`/`.cat` datotekama u direktorijumu paketa (IMP-113).
+    Opcija A (IMP-134): Proverava da li je paket blokirani firmware/CFU paket iz BILO KOG izvora
+    (`harvest`, `oem_pack` ili `ms_catalog`) po metapodacima (`inf_name`, `driver_class`,
+    `class_guid`, `catalog_files`, `hwids`) ili stvarnim `.inf`/`.cat` datotekama u `pkg_dir`.
     """
     if not isinstance(pmeta, dict):
         return False
-    if not force_harvest:
-        raw_sources = pmeta.get("sources")
-        if raw_sources is None:
-            raw_sources = [pmeta.get("source")] if pmeta.get("source") else []
-        sources = {str(s).strip().lower() for s in raw_sources if str(s).strip()}
-        if "oem_pack" in sources:
-            return False
-        if sources and "harvest" not in sources:
-            return False
 
     if is_blocked_firmware_inf(
         str(pmeta.get("inf_name") or ""),
         str(pmeta.get("driver_class") or ""),
         class_guid=str(pmeta.get("class_guid") or ""),
         catalog_files=pmeta.get("catalog_files") or (),
+        hwids=pmeta.get("hwids") or (),
     ):
         return True
     for cls_item in (pmeta.get("driver_classes") or []):
@@ -250,6 +312,7 @@ def is_blocked_harvest_firmware_package(
     if pkg_dir and not os.path.islink(pkg_dir) and os.path.isdir(pkg_dir):
         has_stored_guid = bool(pmeta.get("class_guid") or pmeta.get("class_guids"))
         has_stored_cats = "catalog_files" in pmeta
+        has_stored_hwids = bool(pmeta.get("hwids"))
         try:
             for cur_d, _, files in os.walk(pkg_dir, followlinks=False):
                 for fn in files:
@@ -257,7 +320,7 @@ def is_blocked_harvest_firmware_package(
                     if fn_low.endswith(".inf"):
                         if is_blocked_firmware_inf(fn, ""):
                             return True
-                        if not (has_stored_guid and has_stored_cats):
+                        if not (has_stored_guid and has_stored_cats and has_stored_hwids):
                             inf_fp = os.path.join(cur_d, fn)
                             if not os.path.islink(inf_fp) and _quick_inf_header_is_blocked_firmware(inf_fp):
                                 return True
@@ -269,13 +332,225 @@ def is_blocked_harvest_firmware_package(
     return False
 
 
-def _get_dch_role(driver_class: str = "") -> str:
+# Backward-compatible alias (IMP-113 -> IMP-134 Opcija A: sada blokira SVE izvore!)
+is_blocked_harvest_firmware_package = is_blocked_firmware_package
+
+
+def _get_dch_role(driver_class: str = "", class_guid: str = "") -> str:
     cls_low = str(driver_class or "").strip().lower()
     if cls_low == "extension":
         return "extension"
     if cls_low == "softwarecomponent":
         return "software_component"
+    guid_norm = str(class_guid or "").strip().strip("{}").strip().lower()
+    if guid_norm == _DCH_EXTENSION_CLASS_GUID:
+        return "extension"
+    if guid_norm == _DCH_SOFTWARE_COMPONENT_CLASS_GUID:
+        return "software_component"
     return "base"
+
+
+def _get_pkg_dch_role(pmeta: Optional[Dict[str, Any]]) -> str:
+    """
+    Određuje kanonsku DCH ulogu paketa (`base`, `extension` ili `software_component`),
+    uzimajući u obzir `driver_class`, `class_guid` i eksplicitni `dch_role` (za zaštitu legacy indeksa).
+    """
+    if not isinstance(pmeta, dict):
+        return "base"
+    cls_role = _get_dch_role(
+        str(pmeta.get("driver_class") or ""),
+        str(pmeta.get("class_guid") or ""),
+    )
+    if cls_role != "base":
+        return cls_role
+    raw_role = str(pmeta.get("dch_role") or "").strip().lower()
+    if raw_role in ("extension", "software_component"):
+        return raw_role
+    return "base"
+
+
+# IMP-136: Detekcija OEM brenda za modele i drajver pakete (zabrana cross-OEM zagađenja)
+_LENOVO_MTM_10_RE = re.compile(
+    r"(?<![A-Z0-9])(?:20|21|82|83|11|12|13)(?=[A-Z0-9]{8}(?![A-Z0-9]))[A-Z0-9]*[A-Z][A-Z0-9]*(?![A-Z0-9])"
+)
+_LENOVO_MTM_4_RE = re.compile(
+    r"(?<![A-Z0-9])(?:20|21|82|83|11|12|13)(?:[A-Z][A-Z0-9]|[0-9][A-Z])(?![A-Z0-9])"
+)
+_WIN_FEATURE_TOKEN_RE = re.compile(r"^(?:20|21)H[12]$")
+
+
+def _detect_oem_brand(text: str, *, is_model: bool = False) -> str:
+    """
+    Prepoznaje OEM brend (`hp`, `lenovo`, `dell`, `asus`, `acer`, `microsoft`, `fujitsu`,
+    `msi`, `dynabook`) iz naziva modela ili metapodataka paketa (`provider` + `inf_name` +
+    `catalog_files`). Neutralni vendori (`Intel`, `Realtek` bez OEM oznake, `AMD`, `NVIDIA`,
+    `Synaptics`, `ELAN`, `Broadcom`, `Qualcomm`) vraćaju `""`.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    up = raw.upper()
+
+    # 1. Eksplicitni nazivi OEM brendova i karakteristični INF/paket obrasci
+    # Microsoft Surface (pre MSI i MTM da ne dođe do kolizije sa npr. SKU 2107)
+    if re.search(r"(?<![A-Z0-9])SURFACE", up):
+        return "microsoft"
+
+    # Dell (uključujući Dell Pro, hdxacpdell*, rtdusbad_dell, wavesapo*, wwanconfig)
+    if (
+        "DELL" in up
+        or "WAVESAPO" in up
+        or "WWANCONFIG" in up
+        or re.search(
+            r"(?<![A-Z0-9])(LATITUDE|OPTIPLEX|PRECISION|VOSTRO|INSPIRON|XPS|ALIENWARE)(?![A-Z0-9])",
+            up,
+        )
+    ):
+        return "dell"
+
+    # HP (uključujući HP Inc., Elite/ProBook/ZBook/ProDesk/EliteDesk/mt45, hdxacphp*, _hpext*, wwancomdriver)
+    if (
+        "HEWLETT" in up
+        or "HP INC" in up
+        or "HP_INC" in up
+        or "HP DEVELOPMENT" in up
+        or "HDXACPHP" in up
+        or "HDX_HP" in up
+        or "HPEXT" in up
+        or "HPCUSTOMCAP" in up
+        or "HPANALYTICS" in up
+        or "HPSYSINFO" in up
+        or "HPWIRELESS" in up
+        or "HPCOLLAB" in up
+        or "WWANCOMDRIVER" in up
+        or re.search(r"(?<![A-Z0-9])HPQ[A-Z0-9_]*", up)
+        or re.search(r"(?<![A-Z0-9])HP(?![A-Z0-9])", up)
+        or re.search(r"[_-]HP(?=[_.-]|$)", up)
+        or re.search(
+            r"(?<![A-Z0-9])(ELITEBOOK|PROBOOK|ZBOOK|ELITEDESK|PRODESK|ELITEONE|PROONE|"
+            r"DRAGONFLY|PAVILION|ENVY|OMEN|VICTUS|OMNIBOOK|MT4[0-9]|MT3[0-9]|MT2[0-9])(?![A-Z0-9])",
+            up,
+        )
+        or re.search(r"(?<![A-Z0-9])ELITE(?:[\s_-]+(?:X\d|MINI|STUDIO|FOLIO|\d{3,4}))(?![A-Z0-9])", up)
+    ):
+        return "hp"
+
+    # Lenovo (uključujući ThinkPad/ThinkCentre/IdeaPad/ThinkBook/Yoga/Legion, hdxacplnv, _lnv, ibmpmsvc)
+    if (
+        "LENOVO" in up
+        or "HDXACPLNV" in up
+        or "HDX_LNV" in up
+        or "IBMPMSVC" in up
+        or "LITSSVC" in up
+        or re.search(r"[_-]LNV(?=[_.-]|$)", up)
+        or re.search(r"(?<![A-Z0-9])LNV[A-Z0-9_-]*\.(?:INF|CAT)(?![A-Z0-9])", up)
+        or re.search(
+            r"(?<![A-Z0-9])(THINKPAD|THINKCENTRE|THINKSTATION|THINKBOOK|IDEAPAD|IDEACENTRE|YOGA|LEGION)(?![A-Z0-9])",
+            up,
+        )
+    ):
+        return "lenovo"
+
+    # ASUS
+    if (
+        re.search(r"(?<![A-Z0-9])(ASUS|ASUSTEK)", up)
+        or re.search(r"(?<![A-Z0-9])(ZENBOOK|VIVOBOOK|PROART|EXPERTBOOK|TUF|ROG)(?![A-Z0-9])", up)
+    ):
+        return "asus"
+
+    # Acer
+    if (
+        re.search(r"(?<![A-Z0-9])ACER(?![A-Z0-9])", up)
+        or re.search(r"(?<![A-Z0-9])(TRAVELMATE|ASPIRE|NITRO|SWIFT|EXTENSA|VERITON|PREDATOR)(?![A-Z0-9])", up)
+    ):
+        return "acer"
+
+    # Fujitsu
+    if (
+        re.search(r"(?<![A-Z0-9])FUJITSU", up)
+        or re.search(r"(?<![A-Z0-9])(LIFEBOOK|ESPRIMO|CELSIUS)(?![A-Z0-9])", up)
+        or re.search(r"(?<![A-Z0-9])FTS[_-]", up)
+    ):
+        return "fujitsu"
+
+    # Dynabook / Toshiba
+    if (
+        re.search(r"(?<![A-Z0-9])(DYNABOOK|TOSHIBA)", up)
+        or re.search(r"(?<![A-Z0-9])(TECRA|PORTEGE|PORTÉGÉ)(?![A-Z0-9])", up)
+    ):
+        return "dynabook"
+
+    # MSI (odvojeno od .msi ekstenzije i od Microsoft)
+    if (
+        "MICRO-STAR" in up
+        or "MICRO STAR" in up
+        or re.search(r"(?<![A-Z0-9.])MSI(?![A-Z0-9])", up)
+        or (is_model and re.search(r"(?<![A-Z0-9])(PRESTIGE|MODERN|KATANA|STEALTH|CREATOR)(?![A-Z0-9])", up))
+    ):
+        return "msi"
+
+    # 2. Lenovo MTM (20xx/21xx/82xx/83xx/11xx/12xx/13xx) — izbegava 4-cifrene godine (2025) i Windows verzije (20H2/21H2)
+    if _LENOVO_MTM_10_RE.search(up):
+        return "lenovo"
+    for m_mtm4 in _LENOVO_MTM_4_RE.finditer(up):
+        tok = m_mtm4.group(0)
+        if not _WIN_FEATURE_TOKEN_RE.match(tok):
+            return "lenovo"
+
+    return ""
+
+
+def _detect_model_oem_brand(model: str = "", manufacturer: str = "") -> str:
+    """Određuje OEM brend računara na osnovu `manufacturer` i `model`."""
+    m_brand = detect_oem_vendor(manufacturer, model)
+    if m_brand:
+        return m_brand
+    combined = f"{manufacturer or ''} {model or ''}".strip()
+    return _detect_oem_brand(combined, is_model=True)
+
+
+def _detect_package_oem_brand(pmeta: Optional[Dict[str, Any]]) -> str:
+    """
+    Određuje OEM brend drajver paketa na osnovu `provider`, `inf_name`, `inf_names` i `catalog_files`.
+    Neutralni vendori (Intel, Realtek bez OEM sufiksa, AMD, NVIDIA, Synaptics, ELAN, Broadcom, Qualcomm) -> "".
+    """
+    if not isinstance(pmeta, dict):
+        return ""
+    parts: List[str] = []
+    prov = str(pmeta.get("provider") or "").strip()
+    if prov:
+        parts.append(prov)
+    inf_n = str(pmeta.get("inf_name") or "").strip()
+    if inf_n:
+        parts.append(inf_n)
+    for fn in (pmeta.get("inf_names") or []):
+        s = str(fn or "").strip()
+        if s and s != inf_n:
+            parts.append(s)
+    for cat in (pmeta.get("catalog_files") or []):
+        s = str(cat or "").strip()
+        if s:
+            parts.append(s)
+    if not parts:
+        return ""
+    return _detect_oem_brand(" ".join(parts), is_model=False)
+
+
+def _is_pkg_compatible_with_oem_brand(
+    pmeta: Optional[Dict[str, Any]],
+    model_brand: str,
+) -> bool:
+    """
+    IMP-136: Ako je poznat OEM brend modela, odbija paket koji eksplicitno pripada drugom OEM brendu.
+    Neutralni vendori (`pkg_brand == ""`) i paketi istog OEM brenda su uvek dozvoljeni.
+    """
+    mb = str(model_brand or "").strip().lower()
+    if not mb:
+        return True
+    pb = _detect_package_oem_brand(pmeta)
+    if not pb:
+        return True
+    return pb == mb
 
 
 def _normalize_component_id(raw_id: str) -> str:
@@ -435,7 +710,8 @@ def parse_inf_metadata(inf_path: str) -> Optional[Dict[str, Any]]:
     section = ""
     version_kv: Dict[str, str] = {}
     strings_kv: Dict[str, str] = {}
-    body_lines: List[str] = []
+    manufacturer_lines: List[str] = []
+    section_lines: List[Tuple[str, str]] = []
 
     for raw_line in text.splitlines():
         cleaned = _strip_inf_comment(raw_line).strip()
@@ -451,8 +727,10 @@ def parse_inf_metadata(inf_path: str) -> Optional[Dict[str, Any]]:
         elif (section == "strings" or section.startswith("strings.")) and "=" in cleaned:
             k, v = cleaned.split("=", 1)
             strings_kv[k.strip().lower()] = v.strip().strip('"')
+        elif section == "manufacturer":
+            manufacturer_lines.append(cleaned)
         elif section not in ("version", "strings") and not section.startswith("strings."):
-            body_lines.append(cleaned)
+            section_lines.append((section, cleaned))
 
     signature = _resolve_inf_tokens(version_kv.get("signature", ""), strings_kv).lower()
     if signature and "windows" not in signature and "chicago" not in signature:
@@ -486,14 +764,52 @@ def parse_inf_metadata(inf_path: str) -> Optional[Dict[str, Any]]:
             if cat_name and cat_name not in catalog_files:
                 catalog_files.append(cat_name)
 
-    resolved_lines = [_resolve_inf_tokens(line, strings_kv) for line in body_lines]
-    dch_role = _get_dch_role(driver_class)
+    dch_role = _get_dch_role(driver_class, class_guid=class_guid)
+
+    # IMP-135: Identifikuj [Models] / device sekcije iz [Manufacturer] kako HWID parser
+    # ne bi izvlačio lažne ključeve iz [AddReg]/[Strings]/[SourceDisksFiles] sekcija.
+    model_section_bases = {"models"}
+    model_sections_exact = {"models"}
+    for m_line in manufacturer_lines:
+        r_mline = _resolve_inf_tokens(m_line, strings_kv)
+        if "=" not in r_mline:
+            continue
+        _, rhs = r_mline.split("=", 1)
+        m_parts = [p.strip().lower() for p in rhs.split(",") if p.strip()]
+        if not m_parts:
+            continue
+        base_sec = m_parts[0]
+        model_section_bases.add(base_sec)
+        model_sections_exact.add(base_sec)
+        for dec in m_parts[1:]:
+            model_sections_exact.add(f"{base_sec}.{dec}")
+
+    def _is_ignored_hwid_section(sec_name: str) -> bool:
+        if not sec_name:
+            return False
+        if sec_name in _IGNORED_HWID_SECTIONS_EXACT or sec_name.startswith("strings."):
+            return True
+        return sec_name.endswith(_IGNORED_HWID_SECTION_SUFFIXES)
+
+    def _is_model_section(sec_name: str) -> bool:
+        if not sec_name or _is_ignored_hwid_section(sec_name):
+            return False
+        if sec_name in model_sections_exact:
+            return True
+        for bsec in model_section_bases:
+            if sec_name == bsec or sec_name.startswith(f"{bsec}."):
+                return True
+        return False
 
     component_ids: List[str] = []
     seen_cids = set()
-    hwid_scan_lines: List[str] = []
+    model_scan_lines: List[str] = []
+    fallback_scan_lines: List[str] = []
+    all_body_lines: List[str] = []
 
-    for rline in resolved_lines:
+    for sec_name, raw_cleaned in section_lines:
+        rline = _resolve_inf_tokens(raw_cleaned, strings_kv)
+        all_body_lines.append(rline)
         cid_m = _COMPONENT_IDS_LINE_RE.match(rline)
         if cid_m:
             for part in cid_m.group(1).split(","):
@@ -502,24 +818,67 @@ def parse_inf_metadata(inf_path: str) -> Optional[Dict[str, Any]]:
                     seen_cids.add(cid)
                     component_ids.append(cid)
             continue
-        hwid_scan_lines.append(rline)
+        if _is_model_section(sec_name):
+            # U Models sekcijama HWID je na desnoj strani '=' (InstallSec, HWID[, ...])
+            model_scan_lines.append(rline.split("=", 1)[1] if "=" in rline else rline)
+        elif not _is_ignored_hwid_section(sec_name):
+            fallback_scan_lines.append(rline)
 
-    resolved_body = "\n".join(hwid_scan_lines)
+    # Uvek pokupi eventualne UEFI\RES_* firmware HWID-ove i SWC\ component ID-ove iz celog tela
+    full_body_text = "\n".join(all_body_lines)
+    uefi_fw_hwids: List[str] = []
+    for u_match in _BLOCKED_FIRMWARE_HWID_RE.findall(full_body_text):
+        u_norm = re.sub(r"\\+", r"\\", str(u_match).strip().upper())
+        if u_norm and u_norm not in uefi_fw_hwids:
+            uefi_fw_hwids.append(u_norm)
+
+    primary_lines = model_scan_lines if model_scan_lines else fallback_scan_lines
     hwids: List[str] = []
     seen_hw = set()
-    for match in _POOL_INF_HWID_RE.findall(resolved_body):
-        norm = re.sub(r"\\+", r"\\", str(match).strip().upper())
-        if not norm or norm.startswith(("ROOT\\", "SWD\\")):
-            continue
-        if norm.startswith("SWC\\"):
-            if norm not in seen_cids:
-                seen_cids.add(norm)
-                component_ids.append(norm)
-            if dch_role != "software_component":
+
+    def _extract_hwids_from_lines(lines_to_scan: Sequence[str]) -> None:
+        if not lines_to_scan:
+            return
+        body_str = "\n".join(lines_to_scan)
+        for match in _POOL_INF_HWID_RE.findall(body_str):
+            norm = re.sub(r"\\+", r"\\", str(match).strip().upper())
+            if not norm or norm.startswith(("ROOT\\", "SWD\\")):
                 continue
-        if norm not in seen_hw:
-            seen_hw.add(norm)
-            hwids.append(norm)
+            if norm.startswith("UEFI\\RES_"):
+                if norm not in seen_hw:
+                    seen_hw.add(norm)
+                    hwids.append(norm)
+                continue
+            if norm.startswith("SWC\\"):
+                if norm not in seen_cids:
+                    seen_cids.add(norm)
+                    component_ids.append(norm)
+                if dch_role != "software_component":
+                    continue
+            if not is_valid_pool_hwid(norm):
+                continue
+            if norm not in seen_hw:
+                seen_hw.add(norm)
+                hwids.append(norm)
+
+    _extract_hwids_from_lines(primary_lines)
+    # Ako Models sekcija postoji ali nije dala nijedan HWID (npr. neuobičajena struktura), probaj bezbedni fallback
+    if not hwids and model_scan_lines and fallback_scan_lines:
+        _extract_hwids_from_lines(fallback_scan_lines)
+
+    # Dodaj eventualne UEFI\RES_* detektovane u drugim sekcijama da bi IMP-134 uvek blokirao firmware INF
+    for u_hw in uefi_fw_hwids:
+        if u_hw not in seen_hw:
+            seen_hw.add(u_hw)
+            hwids.append(u_hw)
+
+    # Pokupi SWC\ reference iz ostalih non-AddReg/non-Strings sekcija za component_ids
+    if model_scan_lines and fallback_scan_lines:
+        for swc_m in re.findall(r"(?i)(?:^|[^A-Za-z0-9_])(SWC\\[A-Z0-9_&.{}-]{3,96})", "\n".join(fallback_scan_lines)):
+            swc_norm = re.sub(r"\\+", r"\\", str(swc_m).strip().upper())
+            if swc_norm and swc_norm not in seen_cids:
+                seen_cids.add(swc_norm)
+                component_ids.append(swc_norm)
 
     if not hwids and not component_ids and not driver_ver and not driver_class:
         return None
@@ -823,6 +1182,9 @@ class DriverPoolManager:
         self.lock = threading.RLock()
         self._stats_cache_lock = threading.Lock()
         self._stats_cache: Optional[Dict[str, Any]] = None
+        self._stats_last_snapshot: Optional[Dict[str, Any]] = None
+        self._stats_cache_ts: float = 0.0
+        self._stats_cache_ttl: float = 15.0
         self._stats_version = 0
         self._index_cache: Optional[Dict[str, Any]] = None
         self._index_cache_sig: Optional[Tuple[int, int]] = None
@@ -1098,8 +1460,8 @@ class DriverPoolManager:
                     (rel, fp) for rel, fp in dir_all_files
                     if os.path.basename(rel).lower() not in excluded_lower
                 ]
-                roles = {pm.get("dch_role") or _get_dch_role(pm.get("driver_class", "")) for _, pm in parsed_infs}
-                unit_role = primary_meta.get("dch_role") or _get_dch_role(primary_meta.get("driver_class", ""))
+                roles = {pm.get("dch_role") or _get_dch_role(pm.get("driver_class", ""), pm.get("class_guid", "")) for _, pm in parsed_infs}
+                unit_role = primary_meta.get("dch_role") or _get_dch_role(primary_meta.get("driver_class", ""), primary_meta.get("class_guid", ""))
                 if "base" in roles:
                     unit_role = "base"
                 units.append({
@@ -1144,7 +1506,7 @@ class DriverPoolManager:
                         "class_guid": pm.get("class_guid", ""),
                         "class_guids": [pm["class_guid"]] if pm.get("class_guid") else [],
                         "catalog_files": list(pm.get("catalog_files") or []),
-                        "dch_role": pm.get("dch_role") or _get_dch_role(pm.get("driver_class", "")),
+                        "dch_role": pm.get("dch_role") or _get_dch_role(pm.get("driver_class", ""), pm.get("class_guid", "")),
                         "provider": pm["provider"],
                         "driver_ver": pm["driver_ver"],
                         "driver_date": pm["driver_date"],
@@ -1159,16 +1521,22 @@ class DriverPoolManager:
         self,
         hwid_map: Dict[str, str],
         idx: Dict[str, Any],
+        model_brand: str = "",
     ) -> Dict[str, str]:
         """
         Sažima `hwid_map` jednog manifesta tako da za isti `inf_name` (npr. stara i nova
         verzija `iigd_dch.inf` ili `netwtw14.inf`) kada dele HWID ili `(provider, driver_class)`
         ostane samo 1 aktuelni pobednik (IMP-97).
+        Dodatno (IMP-134/135/136): odbacuje nevalidne HWID ključeve (`*physical`...), blokirane
+        firmware pakete iz svih izvora, non-base (`extension`/`software_component`) pakete i
+        cross-OEM pakete za poznat `model_brand`.
         """
         pkgs = idx.get("packages", {})
         cleaned: Dict[str, str] = {}
         pid_ok_cache: Dict[str, bool] = {}
         for hw_l, pid in hwid_map.items():
+            if not is_valid_pool_hwid(hw_l) or str(hw_l).lower().startswith("swc\\"):
+                continue
             ok_pid = pid_ok_cache.get(pid)
             if ok_pid is None:
                 pmeta = pkgs.get(pid)
@@ -1178,7 +1546,11 @@ class DriverPoolManager:
                     pdir = os.path.join(self.packages_dir, pid)
                     if os.path.islink(pdir) or not os.path.isdir(pdir):
                         ok_pid = False
-                    elif is_blocked_harvest_firmware_package(pmeta, pdir):
+                    elif is_blocked_firmware_package(pmeta, pdir):
+                        ok_pid = False
+                    elif _get_pkg_dch_role(pmeta) != "base":
+                        ok_pid = False
+                    elif model_brand and not _is_pkg_compatible_with_oem_brand(pmeta, model_brand):
                         ok_pid = False
                     else:
                         ok_pid = True
@@ -1271,41 +1643,44 @@ class DriverPoolManager:
             except ValueError:
                 clean_model = None
 
+        ingest_model_brand = _detect_model_oem_brand(str(model or clean_model or ""), manufacturer)
         units = self._discover_package_units(extracted_dir)
         prepared_units: List[Tuple[Dict[str, Any], List[Tuple[str, str, str, int]]]] = []
         rejected_events: List[Dict[str, Any]] = []
 
         for unit in units:
-            # IMP-113: Blokiraj Class=Firmware, Firmware ClassGuid i firmware/CFU INF/Catalog obrasce iz harvest izvora pri ingestu
-            if src_norm == "harvest":
-                unit_inf_names = list(unit.get("inf_names") or [unit["inf_name"]])
-                unit_classes = list(unit.get("driver_classes") or ([unit["driver_class"]] if unit.get("driver_class") else []))
-                unit_guids = list(unit.get("class_guids") or ([unit["class_guid"]] if unit.get("class_guid") else []))
-                unit_cats = list(unit.get("catalog_files") or [])
-                file_infs = [os.path.basename(rel_p) for rel_p, _ in unit["files"] if rel_p.lower().endswith(".inf")]
-                file_cats = [os.path.basename(rel_p) for rel_p, _ in unit["files"] if rel_p.lower().endswith(".cat")]
-                blocked_fw = (
-                    is_blocked_firmware_inf(
-                        unit["inf_name"],
-                        unit["driver_class"],
-                        class_guid=str(unit.get("class_guid") or ""),
-                        catalog_files=(unit_cats + file_cats),
-                    )
-                    or any(is_blocked_firmware_inf("", c) for c in unit_classes)
-                    or any(is_blocked_firmware_inf("", "", class_guid=g) for g in unit_guids)
-                    or any(is_blocked_firmware_inf(fn, "") for fn in (unit_inf_names + file_infs))
+            # IMP-134 (Opcija A): Blokiraj Class=Firmware, Firmware ClassGuid, UEFI\RES_* i firmware/CFU
+            # INF/Catalog obrasce iz SVIH izvora (harvest, oem_pack i ms_catalog)!
+            unit_inf_names = list(unit.get("inf_names") or [unit["inf_name"]])
+            unit_classes = list(unit.get("driver_classes") or ([unit["driver_class"]] if unit.get("driver_class") else []))
+            unit_guids = list(unit.get("class_guids") or ([unit["class_guid"]] if unit.get("class_guid") else []))
+            unit_cats = list(unit.get("catalog_files") or [])
+            unit_hwids = list(unit.get("hwids") or [])
+            file_infs = [os.path.basename(rel_p) for rel_p, _ in unit["files"] if rel_p.lower().endswith(".inf")]
+            file_cats = [os.path.basename(rel_p) for rel_p, _ in unit["files"] if rel_p.lower().endswith(".cat")]
+            blocked_fw = (
+                is_blocked_firmware_inf(
+                    unit["inf_name"],
+                    unit["driver_class"],
+                    class_guid=str(unit.get("class_guid") or ""),
+                    catalog_files=(unit_cats + file_cats),
+                    hwids=unit_hwids,
                 )
-                if blocked_fw:
-                    rejected_events.append({
-                        "inf_name": unit["inf_name"],
-                        "driver_class": unit.get("driver_class", ""),
-                        "class_guid": unit.get("class_guid", ""),
-                        "reason": "blocked_firmware_or_cfu_harvest",
-                        "source": src_norm,
-                        "os_build": norm_build,
-                        "timestamp": datetime.now().isoformat(),
-                    })
-                    continue
+                or any(is_blocked_firmware_inf("", c) for c in unit_classes)
+                or any(is_blocked_firmware_inf("", "", class_guid=g) for g in unit_guids)
+                or any(is_blocked_firmware_inf(fn, "") for fn in (unit_inf_names + file_infs))
+            )
+            if blocked_fw:
+                rejected_events.append({
+                    "inf_name": unit["inf_name"],
+                    "driver_class": unit.get("driver_class", ""),
+                    "class_guid": unit.get("class_guid", ""),
+                    "reason": "blocked_firmware_or_cfu",
+                    "source": src_norm,
+                    "os_build": norm_build,
+                    "timestamp": datetime.now().isoformat(),
+                })
+                continue
 
             accepted_files: List[Tuple[str, str, str, int]] = []
             has_forbidden = False
@@ -1349,7 +1724,8 @@ class DriverPoolManager:
                 hasher.update(f"{rel_p.lower()}|{fsha}|{sz}\n".encode("utf-8"))
             pkg_sha256 = hasher.hexdigest()
 
-            dch_role = unit.get("dch_role") or _get_dch_role(unit.get("driver_class", ""))
+            dch_role = unit.get("dch_role") or _get_dch_role(unit.get("driver_class", ""), unit.get("class_guid", ""))
+            valid_hwids = [h for h in unit["hwids"] if is_valid_pool_hwid(h)]
             cand_meta = {
                 "pkg_id": pkg_sha256,
                 "inf_name": unit["inf_name"],
@@ -1366,7 +1742,7 @@ class DriverPoolManager:
                 "driver_ver": unit["driver_ver"],
                 "driver_date": unit["driver_date"],
                 "has_cat": has_cat,
-                "hwids": list(unit["hwids"]),
+                "hwids": valid_hwids,
                 "component_ids": list(unit.get("component_ids") or []),
                 "size_bytes": total_size,
                 "file_count": len(accepted_files),
@@ -1385,10 +1761,27 @@ class DriverPoolManager:
         manifest_pkg_candidates: List[Tuple[str, Dict[str, Any]]] = []
 
         def _is_older_than_winners_locked(idx_map: Dict[str, Any], cand_meta_obj: Dict[str, Any]) -> bool:
-            role = cand_meta_obj.get("dch_role") or _get_dch_role(cand_meta_obj.get("driver_class", ""))
+            role = _get_pkg_dch_role(cand_meta_obj)
             inf_key = os.path.basename(str(cand_meta_obj.get("inf_name") or "").strip()).lower()
-            hw_list = cand_meta_obj.get("hwids") or []
+            hw_list = [h for h in (cand_meta_obj.get("hwids") or []) if is_valid_pool_hwid(h)]
             cid_list = cand_meta_obj.get("component_ids") or []
+            cand_brand = _detect_package_oem_brand(cand_meta_obj)
+            eff_brand = cand_brand or ingest_model_brand
+
+            def _win_blocks_cand(win_meta: Dict[str, Any], require_base: bool = False) -> bool:
+                if is_blocked_firmware_package(win_meta):
+                    return False
+                if require_base and _get_pkg_dch_role(win_meta) != "base":
+                    return False
+                # IMP-136: Paket drugog OEM brenda nikada ne sme potisnuti unos paketa za naš OEM/model
+                if eff_brand and not _is_pkg_compatible_with_oem_brand(win_meta, eff_brand):
+                    return False
+                win_brand = _detect_package_oem_brand(win_meta)
+                if cand_brand and win_brand and win_brand != cand_brand:
+                    return False
+                if cand_brand and not win_brand:
+                    return False
+                return not self._is_package_better(cand_meta_obj, win_meta)
 
             if role == "extension":
                 if not hw_list:
@@ -1401,7 +1794,7 @@ class DriverPoolManager:
                     win_meta = idx_map["packages"][win_pid]
                     if norm_build and src_norm == "harvest" and not _is_pkg_compatible_with_os_build(win_meta, norm_build):
                         return False
-                    if self._is_package_better(cand_meta_obj, win_meta):
+                    if not _win_blocks_cand(win_meta, require_base=False):
                         return False
                 return True
 
@@ -1417,7 +1810,7 @@ class DriverPoolManager:
                     win_meta = idx_map["packages"][win_pid]
                     if norm_build and src_norm == "harvest" and not _is_pkg_compatible_with_os_build(win_meta, norm_build):
                         return False
-                    if self._is_package_better(cand_meta_obj, win_meta):
+                    if not _win_blocks_cand(win_meta, require_base=False):
                         return False
                 if not comp_keys and hw_list:
                     ext_index = idx_map.get("dch_extensions", {})
@@ -1425,7 +1818,7 @@ class DriverPoolManager:
                         win_pid = (ext_index.get(hw_item.lower()) or {}).get(inf_key)
                         if not win_pid or win_pid not in idx_map["packages"]:
                             return False
-                        if self._is_package_better(cand_meta_obj, idx_map["packages"][win_pid]):
+                        if not _win_blocks_cand(idx_map["packages"][win_pid], require_base=False):
                             return False
                 return True
 
@@ -1434,27 +1827,28 @@ class DriverPoolManager:
             build_winners = (idx_map.get("hwid_winners_by_build") or {}).get(norm_build, {}) if (norm_build and src_norm == "harvest") else None
             for hw_item in hw_list:
                 hw_l = hw_item.lower()
+                if hw_l.startswith("swc\\"):
+                    continue
                 if build_winners is not None:
                     win_pid = build_winners.get(hw_l)
                     if not win_pid or win_pid not in idx_map["packages"]:
-                        # Proveri da li je globalni pobednik zvanični potpisani oem_pack (on pobeđuje harvest za sve buildove)
                         glob_pid = idx_map["hwid_winners"].get(hw_l)
                         if glob_pid and glob_pid in idx_map["packages"]:
                             gmeta = idx_map["packages"][glob_pid]
-                            if "oem_pack" in (gmeta.get("sources") or []) and gmeta.get("has_cat") and not self._is_package_better(cand_meta_obj, gmeta):
+                            if (
+                                "oem_pack" in (gmeta.get("sources") or [])
+                                and gmeta.get("has_cat")
+                                and _win_blocks_cand(gmeta, require_base=True)
+                            ):
                                 continue
                         return False
-                    if is_blocked_harvest_firmware_package(idx_map["packages"][win_pid]):
-                        return False
-                    if self._is_package_better(cand_meta_obj, idx_map["packages"][win_pid]):
+                    if not _win_blocks_cand(idx_map["packages"][win_pid], require_base=True):
                         return False
                 else:
                     win_pid = idx_map["hwid_winners"].get(hw_l)
                     if not win_pid or win_pid not in idx_map["packages"]:
                         return False
-                    if is_blocked_harvest_firmware_package(idx_map["packages"][win_pid]):
-                        return False
-                    if self._is_package_better(cand_meta_obj, idx_map["packages"][win_pid]):
+                    if not _win_blocks_cand(idx_map["packages"][win_pid], require_base=True):
                         return False
             return True
 
@@ -1476,19 +1870,26 @@ class DriverPoolManager:
 
         def _register_pkg_in_index_locked(idx_map: Dict[str, Any], pkg_id: str, meta_obj: Dict[str, Any]) -> int:
             local_upgrades = 0
-            role = meta_obj.get("dch_role") or _get_dch_role(meta_obj.get("driver_class", ""))
+            if is_blocked_firmware_package(meta_obj):
+                return 0
+            role = _get_pkg_dch_role(meta_obj)
             inf_key = os.path.basename(str(meta_obj.get("inf_name") or "").strip()).lower()
-            hw_list = meta_obj.get("hwids") or []
+            hw_list = [h for h in (meta_obj.get("hwids") or []) if is_valid_pool_hwid(h)]
             cid_list = meta_obj.get("component_ids") or []
 
             if role == "extension":
                 ext_idx = idx_map.setdefault("dch_extensions", {})
                 for hw in hw_list:
                     hw_l = hw.lower()
+                    if hw_l.startswith("swc\\"):
+                        continue
                     bucket = ext_idx.setdefault(hw_l, {})
                     cur_id = bucket.get(inf_key)
-                    if not cur_id or cur_id not in idx_map["packages"] or (
-                        cur_id != pkg_id and self._is_package_better(meta_obj, idx_map["packages"][cur_id])
+                    if (
+                        not cur_id
+                        or cur_id not in idx_map["packages"]
+                        or is_blocked_firmware_package(idx_map["packages"][cur_id])
+                        or (cur_id != pkg_id and self._is_package_better(meta_obj, idx_map["packages"][cur_id]))
                     ):
                         bucket[inf_key] = pkg_id
                         local_upgrades += 1
@@ -1500,8 +1901,11 @@ class DriverPoolManager:
                     cid_l = cid.lower()
                     bucket = comp_idx.setdefault(cid_l, {})
                     cur_id = bucket.get(inf_key)
-                    if not cur_id or cur_id not in idx_map["packages"] or (
-                        cur_id != pkg_id and self._is_package_better(meta_obj, idx_map["packages"][cur_id])
+                    if (
+                        not cur_id
+                        or cur_id not in idx_map["packages"]
+                        or is_blocked_firmware_package(idx_map["packages"][cur_id])
+                        or (cur_id != pkg_id and self._is_package_better(meta_obj, idx_map["packages"][cur_id]))
                     ):
                         bucket[inf_key] = pkg_id
                         local_upgrades += 1
@@ -1512,21 +1916,30 @@ class DriverPoolManager:
                     hw_l = hw.lower()
                     bucket = ext_idx.setdefault(hw_l, {})
                     cur_id = bucket.get(inf_key)
-                    if not cur_id or cur_id not in idx_map["packages"] or (
-                        cur_id != pkg_id and self._is_package_better(meta_obj, idx_map["packages"][cur_id])
+                    if (
+                        not cur_id
+                        or cur_id not in idx_map["packages"]
+                        or is_blocked_firmware_package(idx_map["packages"][cur_id])
+                        or (cur_id != pkg_id and self._is_package_better(meta_obj, idx_map["packages"][cur_id]))
                     ):
                         bucket[inf_key] = pkg_id
                         local_upgrades += 1
                 return local_upgrades
 
-            # Base drajver -> globalni hwid_winners (+ build-specifična mapa ako je os_build zadat)
+            # IMP-135: Strogo samo dch_role == "base" sme ući u hwid_winners i hwid_winners_by_build!
+            if role != "base":
+                return 0
+
             for hw in hw_list:
                 hw_l = hw.lower()
+                if hw_l.startswith("swc\\"):
+                    continue
                 cur_win_id = idx_map["hwid_winners"].get(hw_l)
                 cur_invalid = (
                     not cur_win_id
                     or cur_win_id not in idx_map["packages"]
-                    or is_blocked_harvest_firmware_package(idx_map["packages"][cur_win_id])
+                    or is_blocked_firmware_package(idx_map["packages"][cur_win_id])
+                    or _get_pkg_dch_role(idx_map["packages"][cur_win_id]) != "base"
                 )
                 if cur_invalid:
                     idx_map["hwid_winners"][hw_l] = pkg_id
@@ -1542,7 +1955,8 @@ class DriverPoolManager:
                     if (
                         not cur_b_id
                         or cur_b_id not in idx_map["packages"]
-                        or is_blocked_harvest_firmware_package(idx_map["packages"][cur_b_id])
+                        or is_blocked_firmware_package(idx_map["packages"][cur_b_id])
+                        or _get_pkg_dch_role(idx_map["packages"][cur_b_id]) != "base"
                         or (cur_b_id != pkg_id and self._is_package_better(meta_obj, idx_map["packages"][cur_b_id]))
                     ):
                         bmap[hw_l] = pkg_id
@@ -1619,23 +2033,39 @@ class DriverPoolManager:
                                 shutil.rmtree(leftover, ignore_errors=True)
                             older_skipped += 1
                             idx["stats"]["older_skipped_count"] = int(idx["stats"].get("older_skipped_count", 0)) + 1
-                            # U manifest modela i dalje možemo uvezati pobednike iz pool-a za iste HWID-ove
-                            role_c = cand_meta.get("dch_role") or "base"
+                            # U manifest modela i dalje možemo uvezati OEM-kompatibilne pobednike iz pool-a za iste HWID-ove
+                            role_c = _get_pkg_dch_role(cand_meta)
                             inf_k_c = os.path.basename(str(cand_meta.get("inf_name") or "").strip()).lower()
                             if role_c == "extension":
                                 for hw in hwids_list:
                                     win_id = (idx.get("dch_extensions", {}).get(hw.lower()) or {}).get(inf_k_c)
-                                    if win_id and win_id in idx["packages"]:
+                                    if (
+                                        win_id
+                                        and win_id in idx["packages"]
+                                        and not is_blocked_firmware_package(idx["packages"][win_id])
+                                        and _is_pkg_compatible_with_oem_brand(idx["packages"][win_id], ingest_model_brand)
+                                    ):
                                         manifest_pkg_candidates.append((win_id, idx["packages"][win_id]))
                             elif role_c == "software_component":
                                 for cid in (cand_meta.get("component_ids") or []):
                                     win_id = (idx.get("dch_components", {}).get(cid.lower()) or {}).get(inf_k_c)
-                                    if win_id and win_id in idx["packages"]:
+                                    if (
+                                        win_id
+                                        and win_id in idx["packages"]
+                                        and not is_blocked_firmware_package(idx["packages"][win_id])
+                                        and _is_pkg_compatible_with_oem_brand(idx["packages"][win_id], ingest_model_brand)
+                                    ):
                                         manifest_pkg_candidates.append((win_id, idx["packages"][win_id]))
                             else:
                                 for hw in hwids_list:
                                     win_id = idx["hwid_winners"].get(hw.lower())
-                                    if win_id and win_id in idx["packages"]:
+                                    if (
+                                        win_id
+                                        and win_id in idx["packages"]
+                                        and not is_blocked_firmware_package(idx["packages"][win_id])
+                                        and _get_pkg_dch_role(idx["packages"][win_id]) == "base"
+                                        and _is_pkg_compatible_with_oem_brand(idx["packages"][win_id], ingest_model_brand)
+                                    ):
                                         manifest_pkg_candidates.append((win_id, idx["packages"][win_id]))
                             continue
 
@@ -1718,6 +2148,11 @@ class DriverPoolManager:
                         }
                         no_hwid_pkgs: List[str] = []
 
+                        model_brand = _detect_model_oem_brand(
+                            str(model or clean_model or ""),
+                            manufacturer or str(manifest.get("manufacturer") or ""),
+                        )
+
                         # Uključi postojeće pakete bez HWID-ova/ComponentID-ova ako i dalje postoje u pool-u
                         for old_pid in (manifest.get("packages") or []):
                             pmeta = idx["packages"].get(old_pid)
@@ -1725,21 +2160,27 @@ class DriverPoolManager:
                                 pmeta
                                 and not pmeta.get("hwids")
                                 and not pmeta.get("component_ids")
-                                and not is_blocked_harvest_firmware_package(pmeta)
+                                and not is_blocked_firmware_package(pmeta)
+                                and _is_pkg_compatible_with_oem_brand(pmeta, model_brand)
                             ):
                                 no_hwid_pkgs.append(old_pid)
 
                         for cand_pid, cand_pmeta in manifest_pkg_candidates:
-                            if is_blocked_harvest_firmware_package(cand_pmeta):
+                            if is_blocked_firmware_package(cand_pmeta):
                                 continue
-                            role_c = cand_pmeta.get("dch_role") or _get_dch_role(cand_pmeta.get("driver_class", ""))
+                            # IMP-136: Stroga OEM izolacija — ne ubacuj paket tuđeg OEM brenda u manifest modela
+                            if model_brand and not _is_pkg_compatible_with_oem_brand(cand_pmeta, model_brand):
+                                continue
+                            role_c = _get_pkg_dch_role(cand_pmeta)
                             inf_k_c = os.path.basename(str(cand_pmeta.get("inf_name") or "").strip()).lower()
-                            p_hwids = cand_pmeta.get("hwids") or []
+                            p_hwids = [h for h in (cand_pmeta.get("hwids") or []) if is_valid_pool_hwid(h)]
                             p_cids = cand_pmeta.get("component_ids") or []
 
                             if role_c == "extension":
                                 for hw in p_hwids:
                                     hw_l = hw.lower()
+                                    if hw_l.startswith("swc\\"):
+                                        continue
                                     bucket = dch_hwid_map.setdefault(hw_l, {})
                                     cur_e_id = bucket.get(inf_k_c)
                                     best_id = cand_pid
@@ -1772,6 +2213,10 @@ class DriverPoolManager:
                                     bucket[inf_k_c] = best_id
                                 continue
 
+                            # IMP-135: Samo Base paket ide u hwid_map / hwid_map_by_build
+                            if role_c != "base":
+                                continue
+
                             if not p_hwids:
                                 if cand_pid not in no_hwid_pkgs:
                                     no_hwid_pkgs.append(cand_pid)
@@ -1779,17 +2224,35 @@ class DriverPoolManager:
 
                             for hw in p_hwids:
                                 hw_l = hw.lower()
-                                # Uvek biraj pobednika između postojećeg u manifestu, kandidata i globalnog hwid_winner-a
+                                if hw_l.startswith("swc\\"):
+                                    continue
+                                # Biraj pobednika između postojećeg u manifestu i novog kandidata za ovaj model
                                 best_id = cand_pid
                                 best_meta = cand_pmeta
                                 cur_m_id = hwid_map.get(hw_l)
-                                if cur_m_id and cur_m_id in idx["packages"] and not is_blocked_harvest_firmware_package(idx["packages"][cur_m_id]):
+                                if (
+                                    cur_m_id
+                                    and cur_m_id in idx["packages"]
+                                    and not is_blocked_firmware_package(idx["packages"][cur_m_id])
+                                    and _get_pkg_dch_role(idx["packages"][cur_m_id]) == "base"
+                                    and _is_pkg_compatible_with_oem_brand(idx["packages"][cur_m_id], model_brand)
+                                ):
                                     if not self._is_package_better(best_meta, idx["packages"][cur_m_id]):
                                         best_id = cur_m_id
                                         best_meta = idx["packages"][cur_m_id]
+                                # Globalni hwid_winner sme nadograditi samo ako je OEM-kompatibilan Base
+                                # i ne gazi specifični paket istog OEM brenda!
                                 glob_w_id = idx["hwid_winners"].get(hw_l)
-                                if glob_w_id and glob_w_id in idx["packages"] and not is_blocked_harvest_firmware_package(idx["packages"][glob_w_id]):
-                                    if self._is_package_better(idx["packages"][glob_w_id], best_meta):
+                                if (
+                                    glob_w_id
+                                    and glob_w_id in idx["packages"]
+                                    and not is_blocked_firmware_package(idx["packages"][glob_w_id])
+                                    and _get_pkg_dch_role(idx["packages"][glob_w_id]) == "base"
+                                    and _is_pkg_compatible_with_oem_brand(idx["packages"][glob_w_id], model_brand)
+                                ):
+                                    best_brand = _detect_package_oem_brand(best_meta)
+                                    glob_brand = _detect_package_oem_brand(idx["packages"][glob_w_id])
+                                    if (not best_brand or glob_brand == best_brand) and self._is_package_better(idx["packages"][glob_w_id], best_meta):
                                         best_id = glob_w_id
                                         best_meta = idx["packages"][glob_w_id]
                                 hwid_map[hw_l] = best_id
@@ -1798,14 +2261,22 @@ class DriverPoolManager:
                                     bmap = hwid_map_by_build.setdefault(norm_build, {})
                                     b_best = cand_pid
                                     cur_b_id = bmap.get(hw_l)
-                                    if cur_b_id and cur_b_id in idx["packages"] and not is_blocked_harvest_firmware_package(idx["packages"][cur_b_id]):
+                                    if (
+                                        cur_b_id
+                                        and cur_b_id in idx["packages"]
+                                        and not is_blocked_firmware_package(idx["packages"][cur_b_id])
+                                        and _get_pkg_dch_role(idx["packages"][cur_b_id]) == "base"
+                                        and _is_pkg_compatible_with_oem_brand(idx["packages"][cur_b_id], model_brand)
+                                    ):
                                         if not self._is_package_better(cand_pmeta, idx["packages"][cur_b_id]):
                                             b_best = cur_b_id
                                     bmap[hw_l] = b_best
 
-                        hwid_map = self._consolidate_manifest_hwid_map_locked(hwid_map, idx)
+                        hwid_map = self._consolidate_manifest_hwid_map_locked(hwid_map, idx, model_brand=model_brand)
                         for bk in list(hwid_map_by_build.keys()):
-                            hwid_map_by_build[bk] = self._consolidate_manifest_hwid_map_locked(hwid_map_by_build[bk], idx)
+                            hwid_map_by_build[bk] = self._consolidate_manifest_hwid_map_locked(
+                                hwid_map_by_build[bk], idx, model_brand=model_brand
+                            )
 
                         unique_pids: List[str] = []
                         seen_pids = set()
@@ -1819,7 +2290,12 @@ class DriverPoolManager:
                         all_ref_pids.extend(no_hwid_pkgs)
 
                         for pid in all_ref_pids:
-                            if pid in idx["packages"] and pid not in seen_pids and not is_blocked_harvest_firmware_package(idx["packages"][pid]):
+                            if (
+                                pid in idx["packages"]
+                                and pid not in seen_pids
+                                and not is_blocked_firmware_package(idx["packages"][pid])
+                                and _is_pkg_compatible_with_oem_brand(idx["packages"][pid], model_brand)
+                            ):
                                 seen_pids.add(pid)
                                 unique_pids.append(pid)
 
@@ -2075,43 +2551,71 @@ class DriverPoolManager:
             return (dict(pmeta), pdir)
 
     def resolve_device_hwids(self, hwids: Sequence[str], model: str = "") -> Dict[str, Any]:
-        """Vraća lokalno pokrivene HWID-ove iz Pool-a (oem_pack / manifest winner / global hwid_winners)."""
+        """
+        Vraća lokalno pokrivene HWID-ove iz Pool-a (IMP-134/135/136):
+        - Blokira firmware pakete iz svih izvora.
+        - Dopušta isključivo `dch_role == "base"` pakete.
+        - `SUBSYS_` specifičan pogodak uvek ima prednost nad generičkim bez `SUBSYS_`.
+        - Manifest modela ima apsolutni prioritet nad globalnim `hwid_winners`.
+        - Globalni fallback strogo odbija pakete drugog OEM brenda.
+        """
         clean_hwids = [str(h).strip() for h in (hwids or []) if str(h).strip()]
         matches: List[Dict[str, Any]] = []
         unmatched: List[str] = []
         with self.lock:
             idx = self._ensure_index_loaded()
+            pkgs_map = idx.get("packages", {})
             manifest = self._find_manifest_for_model(model) if model else None
             manifest_hmap = (manifest or {}).get("hwid_map") or {}
+            model_brand = _detect_model_oem_brand(model, str((manifest or {}).get("manufacturer") or ""))
+
+            def _is_valid_base(pid_try: Optional[str]) -> bool:
+                if not pid_try or pid_try not in pkgs_map:
+                    return False
+                pmeta = pkgs_map[pid_try]
+                pdir = os.path.join(self.packages_dir, pid_try)
+                if os.path.islink(pdir) or not os.path.isdir(pdir):
+                    return False
+                if is_blocked_firmware_package(pmeta, pdir):
+                    return False
+                if _get_pkg_dch_role(pmeta) != "base":
+                    return False
+                if model_brand and not _is_pkg_compatible_with_oem_brand(pmeta, model_brand):
+                    return False
+                return True
+
             for raw_h in clean_hwids:
                 cands = generate_hwid_candidates(raw_h)
+                subsys_cands = [c for c in cands if _STRICT_SUBSYS_RE.search(c)]
+                other_cands = [c for c in cands if not _STRICT_SUBSYS_RE.search(c)]
                 chosen = None
                 matched_cand = None
-                for cand in cands:
-                    cand_l = cand.lower()
-                    m_pid = manifest_hmap.get(cand_l)
-                    g_pid = idx["hwid_winners"].get(cand_l)
-                    valid_cands = []
-                    for pid_try in (m_pid, g_pid):
-                        if not pid_try or pid_try not in idx["packages"]:
-                            continue
-                        pdir = os.path.join(self.packages_dir, pid_try)
-                        if os.path.islink(pdir) or not os.path.isdir(pdir):
-                            continue
-                        if is_blocked_harvest_firmware_package(idx["packages"][pid_try], pdir):
-                            continue
-                        if pid_try not in valid_cands:
-                            valid_cands.append(pid_try)
-                    if valid_cands:
-                        cand_pid = valid_cands[0]
-                        for other_pid in valid_cands[1:]:
-                            if self._is_package_better(idx["packages"][other_pid], idx["packages"][cand_pid]):
-                                cand_pid = other_pid
-                        chosen = cand_pid
-                        matched_cand = cand
+
+                # Dvostepena pretraga: prvo SUBSYS_ specifični, zatim ostali; u svakom nivou manifest > global
+                for tier_cands in (subsys_cands, other_cands):
+                    if not tier_cands:
+                        continue
+                    # 1. Apsolutni prioritet manifesta modela
+                    for cand in tier_cands:
+                        m_pid = manifest_hmap.get(cand.lower())
+                        if _is_valid_base(m_pid):
+                            chosen = m_pid
+                            matched_cand = cand
+                            break
+                    if chosen:
                         break
+                    # 2. Globalni fallback (samo ako manifest nema validan Base paket; uz strogu OEM izolaciju)
+                    for cand in tier_cands:
+                        g_pid = idx["hwid_winners"].get(cand.lower())
+                        if _is_valid_base(g_pid):
+                            chosen = g_pid
+                            matched_cand = cand
+                            break
+                    if chosen:
+                        break
+
                 if chosen:
-                    pmeta = idx["packages"].get(chosen, {})
+                    pmeta = pkgs_map.get(chosen, {})
                     matches.append({
                         "hwid": raw_h,
                         "matched_hwid": matched_cand or raw_h,
@@ -2175,7 +2679,7 @@ class DriverPoolManager:
         for pid in stage1:
             pm = pkgs[pid]
             inf_n = os.path.basename(str(pm.get("inf_name") or "").strip()).lower()
-            role = pm.get("dch_role") or _get_dch_role(pm.get("driver_class", ""))
+            role = _get_pkg_dch_role(pm)
             if inf_n:
                 by_inf_role.setdefault((inf_n, role), []).append(pid)
 
@@ -2240,6 +2744,10 @@ class DriverPoolManager:
             pkgs_map = idx.get("packages", {})
             manifest = self._find_manifest_for_model(model)
             manifest_model = (manifest or {}).get("model")
+            model_brand = _detect_model_oem_brand(
+                model or str(manifest_model or ""),
+                str((manifest or {}).get("manufacturer") or ""),
+            )
             manifest_hmap = (manifest or {}).get("hwid_map") or {}
             manifest_hmap_build = ((manifest or {}).get("hwid_map_by_build") or {}).get(req_build, {}) if req_build else {}
             global_winners_build = (idx.get("hwid_winners_by_build") or {}).get(req_build, {}) if req_build else {}
@@ -2248,16 +2756,25 @@ class DriverPoolManager:
             manifest_pkgs_list = list((manifest or {}).get("packages") or [])
             manifest_has_packages = bool(manifest and manifest_pkgs_list)
 
-            def _is_valid_bundle_pkg(pid: Optional[str], enforce_build: bool = True) -> bool:
+            def _is_valid_bundle_pkg(
+                pid: Optional[str],
+                enforce_build: bool = True,
+                require_base: bool = False,
+                enforce_oem: bool = True,
+            ) -> bool:
                 if not pid or pid not in pkgs_map:
                     return False
                 pmeta = pkgs_map[pid]
                 pdir = os.path.join(self.packages_dir, pid)
                 if os.path.islink(pdir) or not os.path.isdir(pdir):
                     return False
-                if is_blocked_harvest_firmware_package(pmeta, pdir):
+                if is_blocked_firmware_package(pmeta, pdir):
                     return False
                 if enforce_build and req_build and not _is_pkg_compatible_with_os_build(pmeta, req_build):
+                    return False
+                if enforce_oem and model_brand and not _is_pkg_compatible_with_oem_brand(pmeta, model_brand):
+                    return False
+                if require_base and _get_pkg_dch_role(pmeta) != "base":
                     return False
                 return True
 
@@ -2266,10 +2783,10 @@ class DriverPoolManager:
                     seen_pids.add(pid)
                     selected_pids.append(pid)
 
-            def _pick_best_valid(candidates_pids: Iterable[Optional[str]]) -> Optional[str]:
+            def _pick_best_valid(candidates_pids: Iterable[Optional[str]], require_base: bool = False) -> Optional[str]:
                 best_pid: Optional[str] = None
                 for pid_try in candidates_pids:
-                    if not _is_valid_bundle_pkg(pid_try):
+                    if not _is_valid_bundle_pkg(pid_try, require_base=require_base):
                         continue
                     if best_pid is None or (
                         pid_try != best_pid and self._is_package_better(pkgs_map[pid_try], pkgs_map[best_pid])
@@ -2277,28 +2794,64 @@ class DriverPoolManager:
                         best_pid = pid_try
                 return best_pid
 
+            def _pick_from_manifest_for_cand(cand_l: str) -> Optional[str]:
+                if req_build:
+                    b_pid = manifest_hmap_build.get(cand_l)
+                    if _is_valid_bundle_pkg(b_pid, require_base=True):
+                        return b_pid
+                m_pid = manifest_hmap.get(cand_l)
+                if _is_valid_bundle_pkg(m_pid, require_base=True):
+                    return m_pid
+                return None
+
+            def _pick_from_global_for_cand(cand_l: str) -> Optional[str]:
+                if req_build:
+                    gb_pid = global_winners_build.get(cand_l)
+                    if _is_valid_bundle_pkg(gb_pid, require_base=True):
+                        return gb_pid
+                g_pid = idx["hwid_winners"].get(cand_l)
+                if _is_valid_bundle_pkg(g_pid, require_base=True):
+                    return g_pid
+                return None
+
             def _pick_for_hwid(raw_h: str, allow_global_generic: bool = True) -> Optional[str]:
+                """
+                IMP-135/136:
+                1. Isključivo `dch_role == "base"` paketi (Extension/SoftwareComponent idu preko `_collect_dch_companions`).
+                2. `SUBSYS_` specifičan pogodak uvek ima prednost nad generičkim bez `SUBSYS_`.
+                3. Manifest modela ima apsolutni prioritet — globalni `hwid_winners` ga ne sme pregaziti!
+                4. Globalni fallback strogo poštuje OEM izolaciju (`model_brand`).
+                """
                 cands = generate_hwid_candidates(raw_h)
-                for cand in cands:
-                    cand_l = cand.lower()
-                    allow_g = allow_global_generic or bool(_STRICT_SUBSYS_RE.search(cand))
-                    cand_pids: List[Optional[str]] = [
-                        manifest_hmap_build.get(cand_l) if req_build else None,
-                        manifest_hmap.get(cand_l),
-                    ]
-                    if allow_g:
-                        if req_build:
-                            cand_pids.append(global_winners_build.get(cand_l))
-                        cand_pids.append(idx["hwid_winners"].get(cand_l))
-                    chosen = _pick_best_valid(cand_pids)
-                    if chosen:
-                        return chosen
+                subsys_cands = [c for c in cands if _STRICT_SUBSYS_RE.search(c)]
+                other_cands = [c for c in cands if not _STRICT_SUBSYS_RE.search(c)]
+
+                # Nivo 1: specifični VEN+DEV+SUBSYS kandidati (manifest > global)
+                for cand in subsys_cands:
+                    m_hit = _pick_from_manifest_for_cand(cand.lower())
+                    if m_hit:
+                        return m_hit
+                for cand in subsys_cands:
+                    g_hit = _pick_from_global_for_cand(cand.lower())
+                    if g_hit:
+                        return g_hit
+
+                # Nivo 2: ostali/generički kandidati (manifest > global ako je dozvoljen)
+                for cand in other_cands:
+                    m_hit = _pick_from_manifest_for_cand(cand.lower())
+                    if m_hit:
+                        return m_hit
+                if allow_global_generic:
+                    for cand in other_cands:
+                        g_hit = _pick_from_global_for_cand(cand.lower())
+                        if g_hit:
+                            return g_hit
                 return None
 
             def _collect_dch_companions(raw_h: str, base_pid: Optional[str], allow_global: bool = False) -> List[str]:
                 """
                 Uparuje povezane DCH Extension i SoftwareComponent pakete za isti HWID (i njihove ComponentIDs)
-                primarno iz manifesta modela, bez ubacivanja nesrodnih paketa modela (IMP-113).
+                primarno iz manifesta modela, bez ubacivanja nesrodnih ili cross-OEM paketa (IMP-113/136).
                 """
                 cands = generate_hwid_candidates(raw_h)
                 cand_lowers = [c.lower() for c in cands]
@@ -2308,9 +2861,11 @@ class DriverPoolManager:
                 ext_by_inf: Dict[str, str] = {}
 
                 def _consider_companion(pid_c: Optional[str]) -> None:
-                    if not _is_valid_bundle_pkg(pid_c):
+                    if not _is_valid_bundle_pkg(pid_c, enforce_oem=True):
                         return
                     pm_c = pkgs_map[pid_c]
+                    if _get_pkg_dch_role(pm_c) not in ("extension", "software_component"):
+                        return
                     inf_k = os.path.basename(str(pm_c.get("inf_name") or "").strip()).lower() or pid_c
                     prev = ext_by_inf.get(inf_k)
                     if prev is None or (pid_c != prev and self._is_package_better(pm_c, pkgs_map[prev])):
@@ -2328,10 +2883,10 @@ class DriverPoolManager:
                 # Fallback za postojeće manifeste koji još nemaju dch_hwid_map polje
                 if manifest_pkgs_list:
                     for m_pid in manifest_pkgs_list:
-                        if not _is_valid_bundle_pkg(m_pid):
+                        if not _is_valid_bundle_pkg(m_pid, enforce_oem=True):
                             continue
                         pm = pkgs_map[m_pid]
-                        role = pm.get("dch_role") or _get_dch_role(pm.get("driver_class", ""))
+                        role = _get_pkg_dch_role(pm)
                         if role not in ("extension", "software_component"):
                             continue
                         pm_hws = {str(h).lower() for h in (pm.get("hwids") or [])}
@@ -2363,9 +2918,11 @@ class DriverPoolManager:
                     comp_by_inf: Dict[str, str] = {}
 
                     def _consider_comp(pid_sc: Optional[str]) -> None:
-                        if not _is_valid_bundle_pkg(pid_sc):
+                        if not _is_valid_bundle_pkg(pid_sc, enforce_oem=True):
                             return
                         pm_sc = pkgs_map[pid_sc]
+                        if _get_pkg_dch_role(pm_sc) != "software_component":
+                            return
                         inf_k = os.path.basename(str(pm_sc.get("inf_name") or "").strip()).lower() or pid_sc
                         prev = comp_by_inf.get(inf_k)
                         if prev is None or (pid_sc != prev and self._is_package_better(pm_sc, pkgs_map[prev])):
@@ -2383,10 +2940,10 @@ class DriverPoolManager:
                     # Fallback za stare manifeste bez component_map
                     if manifest_pkgs_list:
                         for m_pid in manifest_pkgs_list:
-                            if not _is_valid_bundle_pkg(m_pid):
+                            if not _is_valid_bundle_pkg(m_pid, enforce_oem=True):
                                 continue
                             pm = pkgs_map[m_pid]
-                            role = pm.get("dch_role") or _get_dch_role(pm.get("driver_class", ""))
+                            role = _get_pkg_dch_role(pm)
                             if role != "software_component":
                                 continue
                             pm_cids = {
@@ -2411,7 +2968,7 @@ class DriverPoolManager:
 
             if clean_missing:
                 # Ciljani mod (IMP-113): pogođeni Base INF + povezani DCH Extension/SoftwareComponent INF-ovi
-                # za iste HWID-ove iz manifesta, strogo bez nesrodnih paketa modela.
+                # za iste HWID-ove iz manifesta, strogo bez nesrodnih ili cross-OEM paketa.
                 for raw_h in clean_missing:
                     pid = _pick_for_hwid(raw_h, allow_global_generic=True)
                     companions = _collect_dch_companions(raw_h, pid, allow_global=True)
@@ -2424,9 +2981,8 @@ class DriverPoolManager:
                     else:
                         unmatched_hwids.append(raw_h)
             elif clean_all:
-                # IMP-97: Kada klijent dostavi all_hwids (Model DNA), filtriraj manifest po all_hwids / hwid_winners
-                # (po 1 aktuelni winner po HWID-u + povezani DCH Extension/Component paketi), umesto istorijske
-                # gomile svih manifest["packages"]!
+                # IMP-97 / IMP-136: Filtriraj manifest po all_hwids sa apsolutnim prioritetom manifesta
+                # i strogom OEM izolacijom.
                 for raw_h in clean_all:
                     pid = _pick_for_hwid(raw_h, allow_global_generic=not manifest_has_packages)
                     companions = _collect_dch_companions(raw_h, pid, allow_global=not manifest_has_packages)
@@ -2439,24 +2995,26 @@ class DriverPoolManager:
                     else:
                         unmatched_hwids.append(raw_h)
             else:
-                # Puni mod modela bez eksplicitne liste HWID-ova: po 1 aktuelni pobednik po HWID-u iz hwid_map / hwid_winners
-                # umesto slepog uzimanja zastarelih paketa iz manifest["packages"] (IMP-97).
+                # Puni mod modela bez eksplicitne liste HWID-ova (IMP-97 / IMP-135 / IMP-136):
+                # apsolutni prioritet manifesta modela; globalni hwid_winners samo kao fallback!
                 if manifest:
                     active_hmap = dict(manifest_hmap)
                     if req_build and manifest_hmap_build:
                         active_hmap.update(manifest_hmap_build)
                     if active_hmap:
                         for hw_l, m_pid in active_hmap.items():
-                            cands_hw = [
-                                manifest_hmap_build.get(hw_l) if req_build else None,
-                                m_pid,
-                                global_winners_build.get(hw_l) if req_build else None,
-                                idx["hwid_winners"].get(hw_l),
-                            ]
-                            chosen = _pick_best_valid(cands_hw)
+                            if not is_valid_pool_hwid(hw_l) or str(hw_l).lower().startswith("swc\\"):
+                                continue
+                            chosen = _pick_from_manifest_for_cand(hw_l)
+                            if not chosen and _is_valid_bundle_pkg(m_pid, require_base=True):
+                                chosen = m_pid
+                            if not chosen:
+                                chosen = _pick_from_global_for_cand(hw_l)
                             if chosen:
                                 _add_pid(chosen)
-                        for bucket in manifest_dch_map.values():
+                        for hw_l, bucket in manifest_dch_map.items():
+                            if not is_valid_pool_hwid(hw_l):
+                                continue
                             vals = bucket.values() if isinstance(bucket, dict) else (bucket if isinstance(bucket, list) else [])
                             for dch_pid in vals:
                                 _add_pid(dch_pid)
@@ -2469,17 +3027,21 @@ class DriverPoolManager:
                             if not _is_valid_bundle_pkg(pid):
                                 continue
                             pm = pkgs_map[pid]
-                            role = pm.get("dch_role") or _get_dch_role(pm.get("driver_class", ""))
+                            role = _get_pkg_dch_role(pm)
                             if (not pm.get("hwids")) or role in ("extension", "software_component"):
                                 _add_pid(pid)
                     else:
-                        # Legacy manifest bez hwid_map: izaberi po 1 najbolji paket po HWID-u
+                        # Legacy manifest bez hwid_map: izaberi po 1 najbolji Base paket po HWID-u + validne DCH
                         legacy_winners: Dict[str, str] = {}
                         for pid in manifest_pkgs_list:
                             if not _is_valid_bundle_pkg(pid):
                                 continue
                             pm = pkgs_map[pid]
-                            p_hws = pm.get("hwids") or []
+                            role = _get_pkg_dch_role(pm)
+                            if role in ("extension", "software_component"):
+                                _add_pid(pid)
+                                continue
+                            p_hws = [h for h in (pm.get("hwids") or []) if is_valid_pool_hwid(h)]
                             if not p_hws:
                                 _add_pid(pid)
                                 continue
@@ -2618,7 +3180,7 @@ class DriverPoolManager:
                             pmeta, pdir = pkg_snapshots.get(pid, ({}, os.path.join(self.packages_dir, pid)))
                             if not os.path.isdir(pdir) or os.path.islink(pdir):
                                 continue
-                            if is_blocked_harvest_firmware_package(pmeta, pdir):
+                            if is_blocked_firmware_package(pmeta, pdir):
                                 continue
                             real_pdir = os.path.realpath(pdir)
                             stem = re.sub(r"[^a-zA-Z0-9._-]+", "_", str(pmeta.get("inf_stem") or "drv")).strip("_") or "drv"
@@ -2811,9 +3373,15 @@ class DriverPoolManager:
             dch_extensions = idx.get("dch_extensions") or {}
             manifest = self._find_manifest_for_model(model)
             manifest_model = (manifest or {}).get("model")
+            model_brand = _detect_model_oem_brand(
+                model or str(manifest_model or ""),
+                str((manifest or {}).get("manufacturer") or ""),
+            )
             manifest_hmap = (manifest or {}).get("hwid_map") or {}
             manifest_hmap_build = ((manifest or {}).get("hwid_map_by_build") or {}).get(req_build, {}) if req_build else {}
             manifest_dch_map = (manifest or {}).get("dch_hwid_map") or {}
+            manifest_comp_map = (manifest or {}).get("component_map") or {}
+            dch_components = idx.get("dch_components") or {}
 
             for item in pkg_list:
                 if not isinstance(item, dict):
@@ -2826,17 +3394,19 @@ class DriverPoolManager:
                 raw_cats = item.get("catalog_files") or item.get("catalog_file") or []
                 if isinstance(raw_cats, str):
                     raw_cats = [raw_cats]
-                if is_blocked_firmware_inf(inf_name, drv_class, class_guid=drv_guid, catalog_files=raw_cats):
+                raw_hwids = item.get("hwids") or []
+                if isinstance(raw_hwids, str):
+                    raw_hwids = [raw_hwids]
+                if is_blocked_firmware_inf(
+                    inf_name, drv_class, class_guid=drv_guid, catalog_files=raw_cats, hwids=raw_hwids
+                ):
                     blocked_infs.append(inf_name)
                     continue
 
                 cand_ver = str(item.get("driver_ver") or item.get("version") or "").strip()
                 cand_date = str(item.get("driver_date") or "").strip()
                 cand_sha = str(item.get("sha256") or "").strip().lower()
-                raw_hwids = item.get("hwids") or []
-                if isinstance(raw_hwids, str):
-                    raw_hwids = [raw_hwids]
-                role_c = _get_dch_role(drv_class)
+                role_c = _get_dch_role(drv_class, class_guid=drv_guid)
                 inf_k_c = os.path.basename(inf_name).lower()
 
                 in_pool = False
@@ -2873,12 +3443,17 @@ class DriverPoolManager:
                                     (manifest_dch_map.get(cl) or {}).get(inf_k_c) if isinstance(manifest_dch_map.get(cl), dict) else None,
                                     (dch_extensions.get(cl) or {}).get(inf_k_c) if isinstance(dch_extensions.get(cl), dict) else None,
                                 ]
+                            elif role_c == "software_component":
+                                cand_pool = [
+                                    (manifest_comp_map.get(cl) or {}).get(inf_k_c) if isinstance(manifest_comp_map.get(cl), dict) else None,
+                                    (dch_components.get(cl) or {}).get(inf_k_c) if isinstance(dch_components.get(cl), dict) else None,
+                                ]
                             else:
                                 cand_pool = [
                                     manifest_hmap_build.get(cl) if req_build else None,
+                                    manifest_hmap.get(cl),
                                     hwid_winners_build.get(cl) if req_build else None,
                                     hwid_winners.get(cl),
-                                    manifest_hmap.get(cl),
                                 ]
                             for try_pid in cand_pool:
                                 if not try_pid or try_pid not in pkgs_map:
@@ -2887,7 +3462,11 @@ class DriverPoolManager:
                                 if os.path.islink(pdir) or not os.path.isdir(pdir):
                                     continue
                                 pmeta = pkgs_map[try_pid]
-                                if is_blocked_harvest_firmware_package(pmeta, pdir):
+                                if is_blocked_firmware_package(pmeta, pdir):
+                                    continue
+                                if role_c == "base" and _get_pkg_dch_role(pmeta) != "base":
+                                    continue
+                                if model_brand and not _is_pkg_compatible_with_oem_brand(pmeta, model_brand):
                                     continue
                                 if req_build and not _is_pkg_compatible_with_os_build(pmeta, req_build):
                                     continue
@@ -2924,12 +3503,31 @@ class DriverPoolManager:
 
     def _compact_manifests_locked(self, idx: Dict[str, Any]) -> Dict[str, Any]:
         """
-        Interna sanacija i sažimanje svih postojećih `manifests/*.json` na osnovu `hwid_map`
-        i realnih `hwid_winners` (IMP-97), uz uklanjanje blokiranih harvest firmware/CFU paketa (IMP-113).
+        Interna korenska sanacija i sažimanje `pool_index.json` i svih `manifests/*.json`
+        (IMP-97 / IMP-113 / IMP-134 / IMP-135 / IMP-136):
+        - Uklanja firmware/CFU pakete iz SVIH izvora (`harvest`, `oem_pack`, `ms_catalog`).
+        - Uklanja lažne NDI `*...` HWID ključeve (`*physical`, `*tcpcheck`, itd.) iz paketa,
+          indeksa i manifesta.
+        - Izbacuje `Extension`/`SoftwareComponent` iz `hwid_winners`, `hwid_winners_by_build`,
+          `manifest["hwid_map"]` i `manifest["hwid_map_by_build"]`, i prebacuje ih u
+          `dch_extensions`/`dch_components` (i `dch_hwid_map`/`component_map`).
+        - Uklanja cross-OEM pakete iz manifesta modela i čuva apsolutni prioritet manifesta.
         Mora se pozivati pod `self.lock`.
         """
         pkgs = idx.get("packages", {})
         valid_pkg_cache: Dict[str, bool] = {}
+        fw_pkg_cache: Dict[str, bool] = {}
+
+        def _is_fw_pkg(pid: Optional[str]) -> bool:
+            if not pid or pid not in pkgs:
+                return False
+            cached = fw_pkg_cache.get(pid)
+            if cached is not None:
+                return cached
+            pdir = os.path.join(self.packages_dir, pid)
+            res_fw = is_blocked_firmware_package(pkgs[pid], pdir)
+            fw_pkg_cache[pid] = res_fw
+            return res_fw
 
         def _valid_pkg(pid: Optional[str]) -> bool:
             if not pid:
@@ -2944,29 +3542,110 @@ class DriverPoolManager:
             if os.path.islink(pdir) or not os.path.isdir(pdir):
                 valid_pkg_cache[pid] = False
                 return False
-            if is_blocked_harvest_firmware_package(pkgs[pid], pdir):
+            if _is_fw_pkg(pid):
                 valid_pkg_cache[pid] = False
                 return False
             valid_pkg_cache[pid] = True
             return True
 
-        # 1. Saniraj globalne mape pobednika (izbaci nepostojeće ili blokirane harvest firmware/CFU)
         idx_changed = False
+        fake_hwids_removed = 0
+        dch_misplaced_fixed = 0
+        cross_oem_removed = 0
+        fw_removed_ids = set()
+
+        # 0. Očisti nevalidne HWID-ove i normalizuj dch_role unutar idx["packages"]
+        for pid, pmeta in pkgs.items():
+            if not isinstance(pmeta, dict):
+                continue
+            if _is_fw_pkg(pid):
+                fw_removed_ids.add(pid)
+                continue
+            if not _valid_pkg(pid):
+                continue
+            old_hws = list(pmeta.get("hwids") or [])
+            clean_hws = [h for h in old_hws if is_valid_pool_hwid(h)]
+            if len(clean_hws) != len(old_hws):
+                fake_hwids_removed += (len(old_hws) - len(clean_hws))
+                pmeta["hwids"] = clean_hws
+                idx_changed = True
+            canon_role = _get_pkg_dch_role(pmeta)
+            if pmeta.get("dch_role") != canon_role:
+                pmeta["dch_role"] = canon_role
+                idx_changed = True
+
+        # Helper za prebacivanje pogrešno smeštenog Extension/SoftwareComponent paketa u globalne DCH mape
+        dch_extensions = idx.setdefault("dch_extensions", {})
+        dch_components = idx.setdefault("dch_components", {})
+
+        def _relocate_global_dch(pid: str, hw_hint: str = "") -> None:
+            pmeta = pkgs.get(pid)
+            if not pmeta or not _valid_pkg(pid):
+                return
+            role = _get_pkg_dch_role(pmeta)
+            inf_k = os.path.basename(str(pmeta.get("inf_name") or "").strip()).lower() or pid
+            if role == "extension":
+                hw_targets = [h.lower() for h in (pmeta.get("hwids") or []) if is_valid_pool_hwid(h) and not str(h).upper().startswith("SWC\\")]
+                if hw_hint and is_valid_pool_hwid(hw_hint) and not hw_hint.lower().startswith("swc\\") and hw_hint.lower() not in hw_targets:
+                    hw_targets.append(hw_hint.lower())
+                for hw_l in hw_targets:
+                    bucket = dch_extensions.setdefault(hw_l, {})
+                    cur = bucket.get(inf_k)
+                    if not cur or not _valid_pkg(cur) or (cur != pid and self._is_package_better(pmeta, pkgs[cur])):
+                        bucket[inf_k] = pid
+            elif role == "software_component":
+                for cid in (pmeta.get("component_ids") or []):
+                    cid_l = _normalize_component_id(cid).lower()
+                    if cid_l:
+                        bucket = dch_components.setdefault(cid_l, {})
+                        cur = bucket.get(inf_k)
+                        if not cur or not _valid_pkg(cur) or (cur != pid and self._is_package_better(pmeta, pkgs[cur])):
+                            bucket[inf_k] = pid
+                for hw in (pmeta.get("hwids") or []):
+                    if str(hw).upper().startswith("SWC\\"):
+                        cid_l = _normalize_component_id(hw).lower()
+                        if cid_l:
+                            bucket = dch_components.setdefault(cid_l, {})
+                            cur = bucket.get(inf_k)
+                            if not cur or not _valid_pkg(cur) or (cur != pid and self._is_package_better(pmeta, pkgs[cur])):
+                                bucket[inf_k] = pid
+                    elif is_valid_pool_hwid(hw):
+                        bucket = dch_extensions.setdefault(hw.lower(), {})
+                        cur = bucket.get(inf_k)
+                        if not cur or not _valid_pkg(cur) or (cur != pid and self._is_package_better(pmeta, pkgs[cur])):
+                            bucket[inf_k] = pid
+
+        # 1. Saniraj globalne mape pobednika (izbaci nepostojeće, firmware iz svih izvora, lažne HWID-ove i non-base)
         hwid_winners = idx.setdefault("hwid_winners", {})
-        bad_hw_keys = {hw for hw, pid in list(hwid_winners.items()) if not _valid_pkg(pid)}
-        if bad_hw_keys:
-            idx_changed = True
-            for hw in bad_hw_keys:
+        needs_base_replacement = set()
+        for hw, pid in list(hwid_winners.items()):
+            hw_l = str(hw).lower()
+            if not is_valid_pool_hwid(hw_l) or hw_l.startswith("swc\\"):
                 hwid_winners.pop(hw, None)
-            # Pokušaj zamenu iz preostalih validnih Base paketa
+                fake_hwids_removed += 1
+                idx_changed = True
+                continue
+            if not _valid_pkg(pid):
+                hwid_winners.pop(hw, None)
+                needs_base_replacement.add(hw_l)
+                idx_changed = True
+                continue
+            if _get_pkg_dch_role(pkgs[pid]) != "base":
+                hwid_winners.pop(hw, None)
+                _relocate_global_dch(pid, hw_hint=hw_l)
+                needs_base_replacement.add(hw_l)
+                dch_misplaced_fixed += 1
+                idx_changed = True
+
+        if needs_base_replacement:
             for pid, pmeta in pkgs.items():
                 if not _valid_pkg(pid):
                     continue
-                if (pmeta.get("dch_role") or _get_dch_role(pmeta.get("driver_class", ""))) != "base":
+                if _get_pkg_dch_role(pmeta) != "base":
                     continue
                 for hw in (pmeta.get("hwids") or []):
-                    hw_l = hw.lower()
-                    if hw_l in bad_hw_keys:
+                    hw_l = str(hw).lower()
+                    if hw_l in needs_base_replacement and is_valid_pool_hwid(hw_l) and not hw_l.startswith("swc\\"):
                         cur = hwid_winners.get(hw_l)
                         if cur is None or self._is_package_better(pmeta, pkgs[cur]):
                             hwid_winners[hw_l] = pid
@@ -2978,10 +3657,35 @@ class DriverPoolManager:
                 hwid_winners_by_build.pop(bk, None)
                 idx_changed = True
                 continue
+            b_needs_replace = set()
             for hw_l in list(bmap.keys()):
-                if not _valid_pkg(bmap[hw_l]):
+                pid_b = bmap[hw_l]
+                if not is_valid_pool_hwid(hw_l) or str(hw_l).lower().startswith("swc\\"):
                     bmap.pop(hw_l, None)
+                    fake_hwids_removed += 1
                     idx_changed = True
+                elif not _valid_pkg(pid_b):
+                    bmap.pop(hw_l, None)
+                    b_needs_replace.add(str(hw_l).lower())
+                    idx_changed = True
+                elif _get_pkg_dch_role(pkgs[pid_b]) != "base":
+                    bmap.pop(hw_l, None)
+                    _relocate_global_dch(pid_b, hw_hint=str(hw_l).lower())
+                    b_needs_replace.add(str(hw_l).lower())
+                    dch_misplaced_fixed += 1
+                    idx_changed = True
+            if b_needs_replace:
+                for pid, pmeta in pkgs.items():
+                    if not _valid_pkg(pid) or _get_pkg_dch_role(pmeta) != "base":
+                        continue
+                    if not _is_pkg_compatible_with_os_build(pmeta, bk):
+                        continue
+                    for hw in (pmeta.get("hwids") or []):
+                        hw_l = str(hw).lower()
+                        if hw_l in b_needs_replace:
+                            cur = bmap.get(hw_l)
+                            if cur is None or self._is_package_better(pmeta, pkgs[cur]):
+                                bmap[hw_l] = pid
             if not bmap:
                 hwid_winners_by_build.pop(bk, None)
                 idx_changed = True
@@ -2989,6 +3693,11 @@ class DriverPoolManager:
         for dch_key in ("dch_extensions", "dch_components"):
             dmap = idx.setdefault(dch_key, {})
             for k in list(dmap.keys()):
+                if dch_key == "dch_extensions" and not is_valid_pool_hwid(k):
+                    dmap.pop(k, None)
+                    fake_hwids_removed += 1
+                    idx_changed = True
+                    continue
                 bucket = dmap.get(k)
                 if not isinstance(bucket, dict):
                     dmap.pop(k, None)
@@ -3006,7 +3715,7 @@ class DriverPoolManager:
         manifests_scanned = 0
         manifests_compacted = 0
         packages_removed = 0
-        firmware_removed = 0
+        firmware_removed = len(fw_removed_ids)
         bytes_reclaimed = 0
         details: List[Dict[str, Any]] = []
 
@@ -3017,7 +3726,10 @@ class DriverPoolManager:
                 "manifests_scanned": 0,
                 "manifests_compacted": 0,
                 "packages_removed_from_manifests": 0,
-                "firmware_removed": 0,
+                "firmware_removed": firmware_removed,
+                "fake_hwids_removed": fake_hwids_removed,
+                "dch_misplaced_fixed": dch_misplaced_fixed,
+                "cross_oem_removed": cross_oem_removed,
                 "bytes_reclaimed_in_manifests": 0,
                 "details": [],
             }
@@ -3040,6 +3752,10 @@ class DriverPoolManager:
                 continue
 
             manifests_scanned += 1
+            model_brand = _detect_model_oem_brand(
+                str(manifest.get("model") or manifest.get("raw_model") or os.path.splitext(fn)[0]),
+                str(manifest.get("manufacturer") or ""),
+            )
             old_pkgs = list(manifest.get("packages") or [])
             old_total_bytes = int(manifest.get("total_bytes") or 0)
             old_hwid_map = dict(manifest.get("hwid_map") or {})
@@ -3057,79 +3773,111 @@ class DriverPoolManager:
                 for ck, cv in (manifest.get("component_map") or {}).items()
             }
 
-            # Izbroji blokirane firmware/CFU harvest pakete koji se izbacuju iz manifesta
-            m_fw_removed = 0
-            for pid in set(old_pkgs) | set(old_hwid_map.values()):
-                if pid in pkgs and is_blocked_harvest_firmware_package(pkgs[pid], os.path.join(self.packages_dir, pid)):
-                    m_fw_removed += 1
+            all_old_pids = set(old_pkgs) | set(old_hwid_map.values())
+            for bmap in old_hwid_map_by_build.values():
+                all_old_pids.update(bmap.values())
+            for bucket in old_dch_map.values():
+                all_old_pids.update(bucket.values())
+            for bucket in old_comp_map.values():
+                all_old_pids.update(bucket.values())
+
+            m_fw_removed = sum(1 for pid in all_old_pids if _is_fw_pkg(pid))
+            m_cross_oem_pids = {
+                pid for pid in all_old_pids
+                if _valid_pkg(pid) and model_brand and not _is_pkg_compatible_with_oem_brand(pkgs[pid], model_brand)
+            }
+            m_cross_oem_removed = len(m_cross_oem_pids)
+            m_fake_hwids = 0
+            m_dch_fixed = 0
+
+            def _valid_for_manifest(pid: Optional[str]) -> bool:
+                if not _valid_pkg(pid):
+                    return False
+                if model_brand and not _is_pkg_compatible_with_oem_brand(pkgs[pid], model_brand):
+                    return False
+                return True
 
             new_hwid_map: Dict[str, str] = {}
             new_dch_map: Dict[str, Dict[str, str]] = {}
             new_comp_map: Dict[str, Dict[str, str]] = {}
             new_hwid_map_by_build: Dict[str, Dict[str, str]] = {}
             no_hwid_pkgs: List[str] = []
+            manifest_hwids_needing_base = set()
 
-            # A. Saniraj postojeći hwid_map i nadogradi iz realnih hwid_winners
+            # A. Saniraj postojeći hwid_map (čuva apsolutni prioritet validnog Base paketa manifesta!)
             for hw_l, pid in old_hwid_map.items():
-                cand_ids: List[str] = []
-                if _valid_pkg(pid):
+                hw_norm = str(hw_l).lower()
+                if not is_valid_pool_hwid(hw_norm) or hw_norm.startswith("swc\\"):
+                    m_fake_hwids += 1
+                    continue
+                if _valid_for_manifest(pid):
                     pm_cur = pkgs[pid]
-                    role_cur = pm_cur.get("dch_role") or _get_dch_role(pm_cur.get("driver_class", ""))
+                    role_cur = _get_pkg_dch_role(pm_cur)
                     if role_cur == "extension":
                         inf_k = os.path.basename(str(pm_cur.get("inf_name") or "").strip()).lower() or pid
-                        new_dch_map.setdefault(hw_l, {})[inf_k] = pid
+                        new_dch_map.setdefault(hw_norm, {})[inf_k] = pid
+                        m_dch_fixed += 1
+                        manifest_hwids_needing_base.add(hw_norm)
                     elif role_cur == "software_component":
                         inf_k = os.path.basename(str(pm_cur.get("inf_name") or "").strip()).lower() or pid
                         for cid in (pm_cur.get("component_ids") or []):
-                            new_comp_map.setdefault(cid.lower(), {})[inf_k] = pid
-                        if not hw_l.startswith("swc\\"):
-                            new_dch_map.setdefault(hw_l, {})[inf_k] = pid
+                            new_comp_map.setdefault(_normalize_component_id(cid).lower(), {})[inf_k] = pid
+                        if not hw_norm.startswith("swc\\"):
+                            new_dch_map.setdefault(hw_norm, {})[inf_k] = pid
+                        m_dch_fixed += 1
+                        manifest_hwids_needing_base.add(hw_norm)
                     else:
-                        cand_ids.append(pid)
-                g_pid = hwid_winners.get(hw_l)
-                if _valid_pkg(g_pid) and g_pid not in cand_ids:
-                    cand_ids.append(g_pid)
-                if cand_ids:
-                    best = cand_ids[0]
-                    for other in cand_ids[1:]:
-                        if self._is_package_better(pkgs[other], pkgs[best]):
-                            best = other
-                    new_hwid_map[hw_l] = best
+                        new_hwid_map[hw_norm] = pid
+                else:
+                    if not (pid in m_cross_oem_pids):
+                        manifest_hwids_needing_base.add(hw_norm)
 
             # B. Saniraj postojeći dch_hwid_map i component_map
             for hw_l, bucket in old_dch_map.items():
+                hw_norm = str(hw_l).lower()
+                if not is_valid_pool_hwid(hw_norm):
+                    m_fake_hwids += 1
+                    continue
                 for inf_k, pid in bucket.items():
-                    if _valid_pkg(pid):
-                        new_dch_map.setdefault(hw_l, {})[inf_k] = pid
+                    if _valid_for_manifest(pid) and _get_pkg_dch_role(pkgs[pid]) in ("extension", "software_component"):
+                        new_dch_map.setdefault(hw_norm, {})[inf_k] = pid
             for cid_l, bucket in old_comp_map.items():
                 for inf_k, pid in bucket.items():
-                    if _valid_pkg(pid):
-                        new_comp_map.setdefault(cid_l, {})[inf_k] = pid
+                    if _valid_for_manifest(pid):
+                        new_comp_map.setdefault(str(cid_l).lower(), {})[inf_k] = pid
 
-            # C. Ako je stari manifest imao prazan hwid_map, ili je imao DCH/no-hwid pakete u packages[]
+            # C. Ako je stari manifest imao prazan hwid_map, ili je imao DCH/no-hwid/Base pakete u packages[]
             had_existing_hmap = bool(old_hwid_map)
             for pid in old_pkgs:
-                if not _valid_pkg(pid):
+                if not _valid_for_manifest(pid):
                     continue
                 pm = pkgs[pid]
-                role = pm.get("dch_role") or _get_dch_role(pm.get("driver_class", ""))
+                role = _get_pkg_dch_role(pm)
                 inf_k = os.path.basename(str(pm.get("inf_name") or "").strip()).lower() or pid
-                p_hwids = pm.get("hwids") or []
+                p_hwids = [h for h in (pm.get("hwids") or []) if is_valid_pool_hwid(h)]
                 p_cids = pm.get("component_ids") or []
                 if role == "extension":
                     for hw in p_hwids:
                         hw_l = hw.lower()
+                        if hw_l.startswith("swc\\"):
+                            continue
                         prev = new_dch_map.get(hw_l, {}).get(inf_k)
                         if prev is None or self._is_package_better(pm, pkgs[prev]):
                             new_dch_map.setdefault(hw_l, {})[inf_k] = pid
                 elif role == "software_component":
                     for cid in p_cids:
-                        cid_l = cid.lower()
-                        prev = new_comp_map.get(cid_l, {}).get(inf_k)
-                        if prev is None or self._is_package_better(pm, pkgs[prev]):
-                            new_comp_map.setdefault(cid_l, {})[inf_k] = pid
+                        cid_l = _normalize_component_id(cid).lower()
+                        if cid_l:
+                            prev = new_comp_map.get(cid_l, {}).get(inf_k)
+                            if prev is None or self._is_package_better(pm, pkgs[prev]):
+                                new_comp_map.setdefault(cid_l, {})[inf_k] = pid
                     for hw in p_hwids:
                         if str(hw).upper().startswith("SWC\\"):
+                            cid_l = _normalize_component_id(hw).lower()
+                            if cid_l:
+                                prev = new_comp_map.get(cid_l, {}).get(inf_k)
+                                if prev is None or self._is_package_better(pm, pkgs[prev]):
+                                    new_comp_map.setdefault(cid_l, {})[inf_k] = pid
                             continue
                         hw_l = hw.lower()
                         prev = new_dch_map.get(hw_l, {}).get(inf_k)
@@ -3138,31 +3886,53 @@ class DriverPoolManager:
                 elif not p_hwids:
                     if pid not in no_hwid_pkgs:
                         no_hwid_pkgs.append(pid)
-                elif not had_existing_hmap:
-                    # Legacy manifest bez hwid_map: izračunaj pobednike po HWID-u
+                elif (not had_existing_hmap) or any(h.lower() in manifest_hwids_needing_base for h in p_hwids):
                     for hw in p_hwids:
                         hw_l = hw.lower()
-                        cand_best = pid
+                        if hw_l.startswith("swc\\"):
+                            continue
+                        if had_existing_hmap and hw_l not in manifest_hwids_needing_base:
+                            continue
                         cur_m = new_hwid_map.get(hw_l)
-                        if cur_m and not self._is_package_better(pm, pkgs[cur_m]):
-                            cand_best = cur_m
-                        g_pid = hwid_winners.get(hw_l)
-                        if _valid_pkg(g_pid) and self._is_package_better(pkgs[g_pid], pkgs[cand_best]):
-                            cand_best = g_pid
-                        new_hwid_map[hw_l] = cand_best
+                        if cur_m is None or self._is_package_better(pm, pkgs[cur_m]):
+                            new_hwid_map[hw_l] = pid
+
+            # Ako je neki HWID iz manifesta ostao bez Base paketa nakon izbacivanja Extension-a, popuni iz OEM-kompatibilnog globalnog Base pobednika
+            for hw_l in manifest_hwids_needing_base:
+                if hw_l in new_hwid_map:
+                    continue
+                g_pid = hwid_winners.get(hw_l)
+                if _valid_for_manifest(g_pid) and _get_pkg_dch_role(pkgs[g_pid]) == "base":
+                    new_hwid_map[hw_l] = g_pid
 
             # D. Saniraj hwid_map_by_build
             for bk, bmap in old_hwid_map_by_build.items():
                 cleaned_b = {}
                 for hw_l, pid in bmap.items():
-                    if _valid_pkg(pid):
-                        cleaned_b[hw_l] = pid
-                cleaned_b = self._consolidate_manifest_hwid_map_locked(cleaned_b, idx)
+                    hw_norm = str(hw_l).lower()
+                    if not is_valid_pool_hwid(hw_norm) or hw_norm.startswith("swc\\"):
+                        m_fake_hwids += 1
+                        continue
+                    if not _valid_for_manifest(pid):
+                        continue
+                    role_b = _get_pkg_dch_role(pkgs[pid])
+                    if role_b == "extension":
+                        inf_k = os.path.basename(str(pkgs[pid].get("inf_name") or "").strip()).lower() or pid
+                        new_dch_map.setdefault(hw_norm, {})[inf_k] = pid
+                        m_dch_fixed += 1
+                    elif role_b == "software_component":
+                        inf_k = os.path.basename(str(pkgs[pid].get("inf_name") or "").strip()).lower() or pid
+                        for cid in (pkgs[pid].get("component_ids") or []):
+                            new_comp_map.setdefault(_normalize_component_id(cid).lower(), {})[inf_k] = pid
+                        m_dch_fixed += 1
+                    else:
+                        cleaned_b[hw_norm] = pid
+                cleaned_b = self._consolidate_manifest_hwid_map_locked(cleaned_b, idx, model_brand=model_brand)
                 if cleaned_b:
                     new_hwid_map_by_build[bk] = cleaned_b
 
             # E. Konsoliduj duple verzije istog inf_name u hwid_map
-            new_hwid_map = self._consolidate_manifest_hwid_map_locked(new_hwid_map, idx)
+            new_hwid_map = self._consolidate_manifest_hwid_map_locked(new_hwid_map, idx, model_brand=model_brand)
 
             # F. Sastavi sažetu listu jedinstvenih pobedničkih paketa
             new_pkgs: List[str] = []
@@ -3177,7 +3947,7 @@ class DriverPoolManager:
             ref_stream.extend(no_hwid_pkgs)
 
             for pid in ref_stream:
-                if _valid_pkg(pid) and pid not in seen_new:
+                if _valid_for_manifest(pid) and pid not in seen_new:
                     seen_new.add(pid)
                     new_pkgs.append(pid)
 
@@ -3223,13 +3993,19 @@ class DriverPoolManager:
                 diff_pkgs = max(0, len(old_pkgs) - len(new_pkgs))
                 diff_bytes = max(0, old_total_bytes - new_total_bytes)
                 packages_removed += diff_pkgs
-                firmware_removed += m_fw_removed
+                firmware_removed = max(firmware_removed, len(fw_removed_ids))
+                fake_hwids_removed += m_fake_hwids
+                dch_misplaced_fixed += m_dch_fixed
+                cross_oem_removed += m_cross_oem_removed
                 bytes_reclaimed += diff_bytes
                 details.append({
                     "model": manifest.get("model") or os.path.splitext(fn)[0],
                     "packages_before": len(old_pkgs),
                     "packages_after": len(new_pkgs),
                     "firmware_removed": m_fw_removed,
+                    "fake_hwids_removed": m_fake_hwids,
+                    "dch_misplaced_fixed": m_dch_fixed,
+                    "cross_oem_removed": m_cross_oem_removed,
                     "bytes_before": old_total_bytes,
                     "bytes_after": new_total_bytes,
                 })
@@ -3241,15 +4017,17 @@ class DriverPoolManager:
             "manifests_compacted": manifests_compacted,
             "packages_removed_from_manifests": packages_removed,
             "firmware_removed": firmware_removed,
+            "fake_hwids_removed": fake_hwids_removed,
+            "dch_misplaced_fixed": dch_misplaced_fixed,
+            "cross_oem_removed": cross_oem_removed,
             "bytes_reclaimed_in_manifests": bytes_reclaimed,
             "details": details,
         }
 
     def compact_manifests(self, prune_orphans: bool = False) -> Dict[str, Any]:
         """
-        Migraciona i periodična funkcija za sanaciju i sažimanje svih `manifests/*.json`
-        na osnovu `hwid_map` i realnih `hwid_winners` (IMP-97), uz čišćenje blokiranih
-        harvest firmware/CFU paketa (IMP-113).
+        Migraciona i periodična funkcija za sanaciju i sažimanje `pool_index.json` i svih
+        `manifests/*.json` (IMP-97 / IMP-113 / IMP-134 / IMP-135 / IMP-136).
         """
         with self.lock:
             idx = self._ensure_index_loaded()
@@ -3260,6 +4038,15 @@ class DriverPoolManager:
         if prune_orphans:
             res["prune"] = self.prune_unused_packages()
         return res
+
+    def sanitize_pool_index_and_manifests(self, prune_orphans: bool = True) -> Dict[str, Any]:
+        """
+        Korenska sanacija postojećeg `pool_index.json` i svih `manifests/*.json` (IMP-134/135/136):
+        uklanja firmware pakete iz svih izvora, lažne `*...` NDI HWID ključeve, izbacuje
+        `Extension`/`SoftwareComponent` iz `hwid_winners`/`hwid_map` u `dch_extensions`/`dch_components`,
+        uklanja cross-OEM pakete iz manifesta modela i (opciono) briše orphan/firmware pakete sa diska.
+        """
+        return self.compact_manifests(prune_orphans=prune_orphans)
 
     def prune_unused_packages(self, max_bundle_age_sec: int = 86400) -> Dict[str, Any]:
         """
@@ -3486,12 +4273,21 @@ class DriverPoolManager:
         return None
 
     def get_stats(self) -> Dict[str, Any]:
+        now = time.monotonic()
         with self._stats_cache_lock:
-            if self._stats_cache is not None:
+            if self._stats_cache is not None and (now - self._stats_cache_ts) < self._stats_cache_ttl:
                 return copy.deepcopy(self._stats_cache)
+            fallback = copy.deepcopy(self._stats_last_snapshot) if self._stats_last_snapshot is not None else None
             ver_before = self._stats_version
 
-        with self.lock:
+        acquired = self.lock.acquire(blocking=False)
+        if not acquired:
+            if fallback is not None:
+                fallback["stale"] = True
+                return fallback
+            self.lock.acquire()
+
+        try:
             idx = self._ensure_index_loaded()
             pkgs = idx.get("packages", {})
             total_pool_bytes = sum(int(p.get("size_bytes") or 0) for p in pkgs.values())
@@ -3523,10 +4319,14 @@ class DriverPoolManager:
                 "oem_catalogs": self.catalog_mgr.get_catalog_status(),
                 "jobs": jobs_list,
             }
+        finally:
+            self.lock.release()
 
         with self._stats_cache_lock:
+            self._stats_last_snapshot = copy.deepcopy(result)
             if self._stats_version == ver_before:
                 self._stats_cache = copy.deepcopy(result)
+                self._stats_cache_ts = time.monotonic()
 
         return result
 

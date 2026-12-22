@@ -288,11 +288,12 @@ class TestIMP113FirmwareBlacklistDchPairingAndOsBuild(unittest.TestCase):
         self.assertEqual(len(dc["blocked_infs"]), 3)
         self.assertFalse(dc["harvest_needed"])
 
-        # Zvanični oem_pack izvor nije blokiran harvest blacklistom
+        # IMP-134 (Opcija A): I zvanični oem_pack izvor strogo blokira Class=Firmware / CFU pakete (0% Firmware u Pool-u)
         oem_src = os.path.join(self.tmp_dir, "oem_fw")
         _write_inf_pkg(oem_src, "sam_oem", "SurfaceSAM.inf", r"ACPI\MSHW0003", drv_class="Firmware")
         res_oem = self.pool.ingest_directory(oem_src, source="oem_pack", model="Surface_Laptop_7_Intel")
-        self.assertEqual(res_oem["packages_added"], 1)
+        self.assertEqual(res_oem["packages_added"], 0)
+        self.assertEqual(res_oem["rejected_count"], 1)
 
     def test_legacy_harvest_firmware_blocked_in_build_bundle_tar_and_resolve(self):
         # Simulacija postojećih (već ubranih u v3.5.4) harvest CFU/firmware paketa u Pool-u
