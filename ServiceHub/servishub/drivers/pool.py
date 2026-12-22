@@ -381,6 +381,7 @@ _LENOVO_MTM_4_RE = re.compile(
 _WIN_FEATURE_TOKEN_RE = re.compile(r"^(?:20|21)H[12]$")
 
 
+@functools.lru_cache(maxsize=8192)
 def _detect_oem_brand(text: str, *, is_model: bool = False) -> str:
     """
     Prepoznaje OEM brend (`hp`, `lenovo`, `dell`, `asus`, `acer`, `microsoft`, `fujitsu`,
@@ -3823,11 +3824,21 @@ class DriverPoolManager:
             m_fake_hwids = 0
             m_dch_fixed = 0
 
+            valid_manifest_pid_cache: Dict[str, bool] = {}
+
             def _valid_for_manifest(pid: Optional[str]) -> bool:
+                if not pid:
+                    return False
+                cached_m = valid_manifest_pid_cache.get(pid)
+                if cached_m is not None:
+                    return cached_m
                 if not _valid_pkg(pid):
+                    valid_manifest_pid_cache[pid] = False
                     return False
                 if model_brand and not _is_pkg_compatible_with_oem_brand(pkgs[pid], model_brand):
+                    valid_manifest_pid_cache[pid] = False
                     return False
+                valid_manifest_pid_cache[pid] = True
                 return True
 
             new_hwid_map: Dict[str, str] = {}
