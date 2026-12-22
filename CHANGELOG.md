@@ -4,6 +4,35 @@ Sva značajna izdanja i izmene projekta **Windows Installation Assistant (WIS)**
 
 ---
 
+## [v3.5.6] / ServiceHub [v3.7.3] — 2026-12-22
+
+### Opcija A (0% Firmware), Korenska Sanacija Driver Pool-a, Dedup Kartona, `IMP-137` Periferije & Brza/Pouzdana Faza 4–6 (`WIS-TASK-281`)
+
+- **Opcija A (0% Firmware iz SVIH izvora) & Korenska Sanacija Driver Pool-a (`IMP-134`, `IMP-135`, `IMP-136`, `IMP-130` — `ServiceHub/servishub/drivers/pool.py`, `WIS.Update.psm1`):**
+  - Blokirani `Class=Firmware`, Firmware `ClassGuid` (`f2e7dd72-6468-4e36-b6f1-6488f42c1b52`), `UEFI\RES_*` i CFU/FwUpdate INF/Catalog paketi iz **svih izvora** (`harvest`, `oem_pack`, `ms_catalog`) i svih WUA pretraga (`P2`, `P4B`, `P6`), uz očuvanje RAM-loaded mikro-firmware-a u `Net`/`Bluetooth`/`MEDIA`/`System` klasama.
+  - Saniran INF HWID parser (`_STRICT_STAR_PNP_RE`, fokus na `[Models]` sekcije bez `[AddReg]`/`[Strings]` lažnih NDI ključeva), a `hwid_winners` i `manifest["hwid_map"]` strogo su ograničeni na `dch_role == "base"` (`Extension`/`SoftwareComponent` idu isključivo u `dch_extensions`/`dch_components`).
+  - Uvedena OEM izolacija (`_detect_oem_brand`), apsolutni prioritet manifesta modela nad globalnim pobednicima, dvostepena `SUBSYS_` zaštita i jednokratna sanacija zagađenih zapisa (`sanitize_pool_index_and_manifests`).
+  - `get_stats()` u `pool.py` koristi `15.0s` TTL keš i neblokirajući `stale: True` fallback.
+- **Dedup Kartona, `BrokenPipeError` Zaštita, P5 Mikro-Bundle & Benchmark (`IMP-131`, `IMP-116`, `IMP-130`, `IMP-126`, `IMP-123` — `ServiceHub/servishub/handlers.py`, `telemetry.py`, `benchmark.py`):**
+  - Atomski merge i deduplikacija završnih JSON kartona po `install_session_id` pod `REPORT_SESSION_LOCK` (plus dedup u `benchmark.py` sa fallback-om po `(serial_number, dan)` `<= 600s` za istorijske zapise) i izuzimanje eksternih `(AGY)` foldera i `DEVICE_INFO.json` iz `total_installations`.
+  - `_send_json`, `_stream_file` i `_stream_packages_tar` štite ceo HTTP odgovor od `BrokenPipeError`/`ConnectionResetError`/`TimeoutError`.
+  - Proširen `GET /api/drivers/pool/bundle/<model>?hwids=...` za P5 mikro-bundle strimovanje i uveden loopback IP filter (`127.0.0.1`/`::1`/`0.0.0.0`).
+- **Klijentske PowerShell 5.1 Optimizacije (`IMP-117`, `IMP-119/119b`, `IMP-122`, `IMP-125/125b/125c`, `IMP-126`, `IMP-132` — `WIS.Update.psm1`, `Phase6-Finalize.ps1`, `FirstLogon.ps1`, `SetupComplete.ps1`):**
+  - Need-Only `-TargetHwids` u `Invoke-DriverPoolBundleInstall` (preskače `pnputil` za `0s` kad je Device Manager čist), P5 mikro-bundle `?hwids=` bez duplog preuzimanja punog modela.
+  - Asinhroni WUA `BeginSearch` sa `90s` timeoutom i `RequestAbort()` u `P4B`, filtriranje WUA drajvera van `$needOnlyHwids` i `Type='Software'` u `P6` kad je Device Manager čist.
+  - Uklonjen legacy `Export-ServisHardwareDrivers` fallback i tihi `Copy-Item -Recurse` u `Models\`; dodata sinhronizacija `[ServisHub] ClientToken` sa NAS `Wifi-Servis.ini` u `FirstLogon.ps1` (sa ispravnim `net.exe use` cleanup-om i bez logovanja tokena).
+  - Privremeno `Location` ConsentStore `Allow` u `SetupComplete.ps1` (sa vraćanjem `location` i `location\NonPackaged` u `Phase6-Finalize.ps1`) za Win 11 24H2 pasivno Wi-Fi RF skeniranje.
+- **UI & `HwTest` Pouzdanost (`IMP-137`, `IMP-127/127b`, `IMP-126/126b`, `IMP-121`, `IMP-129`, `IMP-115`, `IMP-132`, `IMP-124`, `IMP-133`, `IMP-128`, `IMP-118`, `IMP-120`, `IMP-123` — `UI/*.cs`, `UI/HwTest/**/*.cs`):**
+  - Autoritativni HwTest verdikti za dodatne periferije (`IR kamera`, `Fingerprint`, `Touchscreen`, `Backlit`), širi WMI IR upit (`HardwareProbe.IsIrCameraEntry`) i upis svih 7 periferija u `hw` objekat kartona (`IMP-137`).
+  - `PreAutoDriverGate` izuzima `UEFI\`/`SWC\`/`Firmware`/`SoftwareComponent` i `HID Class Settings Driver` / `HSA Device` prateće čvorove, omogućava `CanEmergencyUnlock = true` posle `2/2` restarta, proširuje `pnputil /restart-device` na `Code 10/31/43` uz max `1×` `p5-gpu-settle-reboot.flag` i passthrough za neotklonjene greške.
+  - `8s` PL2 grace period za sve CPU familije pod `WMI_ACPI` (`throttling_detected == false`) + idle `>= 95°C` static guard (`WMI_ACPI_STATIC`) i čišćenje starog `thermal_critical` kad ponovljeni `auto_cpu` prođe (`Pass`).
+  - Tačan `handover_ready`/`status` u `phase6_final` JSON-u (`IMP-115`), C# `try/finally` Location fallback (`IMP-132`), vraćanje Wi-Fi radija posle testa tastature (`IMP-124`), ZTD `2×` retry (`5s`/`10s`, `IMP-133`), kanonski SR/EN bez CJK u JSON kartonima (`IMP-128`), `BatteryBar` `PENDING` na laptopu i zatvaranje `License` statusa.
+- **TrueNAS Storage Higijena (`ServiceHub/scripts/wis_nas_space_guard.py`):**
+  - Dodati `/mnt/TK_NAS/Servis/Drivers/Harvested/Archives` i `/mnt/TK_NAS/WIS/shared/Drivers/Harvested/Models` u `TMP_SCAN_DIRS`, podignuti pragovi (`25.0 GB` / `35.0 GB`), dodat upis rezultata u `/mnt/TK_NAS/ServiceHub/logs/nas_space_guard.log` sa bezbednom rotacijom na `5 MB` i fail-safe fallback-om.
+- **Verzije:** `WIS 3.5.6` (`UI`, `Launcher`, `ISO`), `ServiceHub 3.7.3`.
+
+---
+
 ## [v3.5.5] / ServiceHub [v3.7.2] — 2026-11-26
 
 ### Golden Preinstalled ISO Profil, Troslojna Autopilot Detekcija (`$0`), DCH/Firmware Izolacija & Daljinsko Upravljanje Flotom (`WIS-TASK-279`)
