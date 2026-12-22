@@ -65,6 +65,7 @@ namespace WIS.UI
                         while (Interlocked.Exchange(ref _peripheralsRefreshPending, 0) != 0)
                         {
                             DetectPeripherals();
+                            RefreshTouchscreenStatus();
                         }
                     }
                     catch { }
@@ -1071,9 +1072,12 @@ namespace WIS.UI
                         ViewModel.HardwareInfo.DisplayRefreshHz = refreshRate;
                         ViewModel.HardwareInfo.DisplayPanelType = panelType ?? "";
                         ViewModel.HardwareInfo.DisplayDiagonalInches = displayDiagonalInches;
-                        ViewModel.HardwareInfo.HasTouchscreen = hasTouch;
-                        ViewModel.HardwareInfo.TouchscreenStatus = touchStatusStr;
-                        ViewModel.HardwareInfo.TouchscreenBrush = touchBrush;
+                        if (!ViewModel.HardwareInfo.HasAuthoritativeTouchscreenVerdict)
+                        {
+                            ViewModel.HardwareInfo.HasTouchscreen = hasTouch;
+                            ViewModel.HardwareInfo.TouchscreenStatus = touchStatusStr;
+                            ViewModel.HardwareInfo.TouchscreenBrush = touchBrush;
+                        }
                     }
 
                     HardwareIdentityService.TryUpdate("DisplayResolution", string.Format("{0}x{1}", screenW, screenH), HardwareUpdateSource.WmiFresh, ViewModel);
@@ -1091,11 +1095,82 @@ namespace WIS.UI
                         ViewModel.HardwareInfo.DisplayNits = "N/A";
                         ViewModel.HardwareInfo.DisplayColorGamut = "N/A";
                         ViewModel.HardwareInfo.DisplayDiagonalInches = 0.0;
-                        ViewModel.HardwareInfo.HasTouchscreen = false;
-                        ViewModel.HardwareInfo.TouchscreenStatus = "N/A";
+                        if (!ViewModel.HardwareInfo.HasAuthoritativeTouchscreenVerdict)
+                        {
+                            ViewModel.HardwareInfo.HasTouchscreen = false;
+                            ViewModel.HardwareInfo.TouchscreenStatus = "N/A";
+                        }
                     }
                 });
             }
+        }
+
+        /// <summary>
+        /// IMP-137: Lagani re-check touch digitizera posle instalacije drajvera u Fazi 2 kako bi touchscreen ušao u DODATNE PERIFERIJE.
+        /// </summary>
+        private void RefreshTouchscreenStatus()
+        {
+            try
+            {
+                int digitizerFlags = 0;
+                int touches = 0;
+                try
+                {
+                    digitizerFlags = GetSystemMetrics(SM_DIGITIZER);
+                    touches = GetSystemMetrics(SM_MAXIMUMTOUCHES);
+                }
+                catch { }
+
+                bool hasTouch = touches > 0 || ((digitizerFlags & 0x80) != 0);
+                if (!hasTouch)
+                {
+                    try
+                    {
+                        using (ManagementObjectSearcher tsSearcher = new ManagementObjectSearcher(
+                            "SELECT Name, Description, DeviceID, ConfigManagerErrorCode FROM Win32_PnPEntity WHERE PNPClass = 'HIDClass'"))
+                        {
+                            foreach (ManagementObject obj in tsSearcher.Get())
+                            {
+                                uint errCode = obj["ConfigManagerErrorCode"] != null ? Convert.ToUInt32(obj["ConfigManagerErrorCode"]) : 0u;
+                                if (errCode != 0u) continue;
+                                string name = obj["Name"] != null ? obj["Name"].ToString() : "";
+                                string desc = obj["Description"] != null ? obj["Description"].ToString() : "";
+                                string combined = (name + " " + desc).ToUpperInvariant();
+                                if (combined.Contains("TOUCH SCREEN") || combined.Contains("TOUCHSCREEN"))
+                                {
+                                    hasTouch = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                }
+
+                string touchStatusStr = hasTouch
+                    ? (touches > 0
+                        ? string.Format(LocalizationService.Get("HwTouchYes", "🖐️ Podržan ({0} tačaka dodira)"), touches)
+                        : LocalizationService.Get("HwTouchYesSimple", "🖐️ Podržan (Touchscreen)"))
+                    : LocalizationService.Get("HwTouchNo", "Nije detektovan (Standardni displej)");
+                SolidColorBrush touchBrush = hasTouch
+                    ? BaseViewModel.CreateFrozenBrush(78, 201, 176)
+                    : BaseViewModel.CreateFrozenBrush(136, 136, 136);
+
+                Dispatcher.BeginInvoke((Action)delegate
+                {
+                    if (ViewModel != null && ViewModel.HardwareInfo != null)
+                    {
+                        if (!ViewModel.HardwareInfo.HasAuthoritativeTouchscreenVerdict)
+                        {
+                            ViewModel.HardwareInfo.HasTouchscreen = hasTouch;
+                            ViewModel.HardwareInfo.TouchscreenStatus = touchStatusStr;
+                            ViewModel.HardwareInfo.TouchscreenBrush = touchBrush;
+                        }
+                        ViewModel.HardwareInfo.RebuildOverviewPeripherals(true);
+                    }
+                });
+            }
+            catch { }
         }
 
         public void DetectSystemIdentity()
@@ -1361,22 +1436,30 @@ namespace WIS.UI
 
                 try
                 {
+                    // IMP-137: Širi PnP upit + zajednička HardwareProbe.IsIrCameraEntry provera umesto preuskog WMI IR filtera
                     using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(
-                        "SELECT Name, DeviceID, Status, ConfigManagerErrorCode FROM Win32_PnPEntity " +
-                        "WHERE (PNPClass = 'Camera' OR PNPClass = 'Image' OR PNPClass = 'Sensor') " +
-                        "AND (Name LIKE '%IR%' OR Name LIKE '%Infrared%' OR Name LIKE '%Hello Face%' OR DeviceID LIKE '%IR_CAMERA%' OR DeviceID LIKE '%INFRARED%')"))
+                        "SELECT Name, Description, DeviceID, PNPClass, ConfigManagerErrorCode FROM Win32_PnPEntity " +
+                        "WHERE PNPClass = 'Camera' OR PNPClass = 'Image' OR PNPClass = 'Sensor' OR PNPClass = 'Biometric'"))
                     {
                         foreach (ManagementObject obj in searcher.Get())
                         {
                             string devId = obj["DeviceID"] != null ? obj["DeviceID"].ToString() : "";
                             string name = obj["Name"] != null ? obj["Name"].ToString() : "";
+                            string desc = obj["Description"] != null ? obj["Description"].ToString() : "";
                             uint errCode = obj["ConfigManagerErrorCode"] != null ? Convert.ToUInt32(obj["ConfigManagerErrorCode"]) : 0;
 
                             if (devId.StartsWith("SWC\\", StringComparison.OrdinalIgnoreCase) ||
                                 devId.IndexOf("MS_FACE_AUTH", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                 devId.StartsWith("ROOT\\", StringComparison.OrdinalIgnoreCase) ||
                                 name.IndexOf("Software", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                name.IndexOf("Virtual", StringComparison.OrdinalIgnoreCase) >= 0)
+                                name.IndexOf("Virtual", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                desc.IndexOf("Software", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                desc.IndexOf("Virtual", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                continue;
+                            }
+
+                            if (!WIS.HwTest.Core.HardwareProbe.IsIrCameraEntry(name, desc, devId))
                             {
                                 continue;
                             }
@@ -1574,9 +1657,12 @@ namespace WIS.UI
                         ViewModel.HardwareInfo.HasWebcam = hasWebcam;
                         ViewModel.HardwareInfo.WebcamBrush = webcamBrush;
 
-                        ViewModel.HardwareInfo.IrCameraStatus = irCameraStatus;
-                        ViewModel.HardwareInfo.HasIrCamera = hasIrCamera;
-                        ViewModel.HardwareInfo.IrCameraBrush = irCameraBrush;
+                        if (!ViewModel.HardwareInfo.HasAuthoritativeIrCameraVerdict)
+                        {
+                            ViewModel.HardwareInfo.IrCameraStatus = irCameraStatus;
+                            ViewModel.HardwareInfo.HasIrCamera = hasIrCamera;
+                            ViewModel.HardwareInfo.IrCameraBrush = irCameraBrush;
+                        }
 
                         if (backlitFromHwTestFile)
                         {
@@ -1587,10 +1673,17 @@ namespace WIS.UI
                             ViewModel.HardwareInfo.ApplyDetectedBacklitKeyboard(backlitConfirmed, backlitReason);
                         }
 
-                        ViewModel.HardwareInfo.FingerprintDeviceName = fpDetectedName;
-                        ViewModel.HardwareInfo.FingerprintSensor = fpStatus;
-                        ViewModel.HardwareInfo.HasFingerprint = hasFp;
-                        ViewModel.HardwareInfo.FingerprintBrush = fpBrush;
+                        if (!ViewModel.HardwareInfo.HasAuthoritativeFingerprintVerdict)
+                        {
+                            ViewModel.HardwareInfo.FingerprintDeviceName = fpDetectedName;
+                            ViewModel.HardwareInfo.FingerprintSensor = fpStatus;
+                            ViewModel.HardwareInfo.HasFingerprint = hasFp;
+                            ViewModel.HardwareInfo.FingerprintBrush = fpBrush;
+                        }
+                        else if (!string.IsNullOrEmpty(fpDetectedName) && string.IsNullOrEmpty(ViewModel.HardwareInfo.FingerprintDeviceName))
+                        {
+                            ViewModel.HardwareInfo.FingerprintDeviceName = fpDetectedName;
+                        }
 
                         ViewModel.HardwareInfo.SpeakersDeviceName = speakersName;
                         ViewModel.HardwareInfo.AudioSpeakers = finalSpeakersStatus;

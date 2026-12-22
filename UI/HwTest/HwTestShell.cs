@@ -94,6 +94,8 @@ namespace WIS.HwTest
         private Action _openDriversTabHandler;
         private volatile bool _suppressPassiveAutoChecks = false;
         private volatile bool _waitingInPreAutoDriverGate = false;
+        private List<string> _autoGateUnresolvedDeviceErrors = new List<string>();
+        private const string P5GpuSettleRebootFlagPath = @"C:\setup\p5-gpu-settle-reboot.flag";
         private readonly AutoResetEvent _driverGateWakeEvent = new AutoResetEvent(false);
         private bool _driverGateEmergencyUnlocked = false;
         private string _driverGateEmergencyOverrideReason = "";
@@ -1594,12 +1596,13 @@ namespace WIS.HwTest
                 raw = new DriverGateState { IsUnlocked = true };
             }
 
+            bool allowCode14EmergencyPreAuto = !raw.HasCode14PendingReboot || (raw.CanEmergencyUnlock && DriverReadinessGate.ReadDriverGateRebootCount() >= 2);
             if (!raw.IsUnlocked &&
                 _driverGateEmergencyUnlocked &&
                 !string.IsNullOrEmpty(_driverGateEmergencyOverrideReason) &&
                 raw.CanEmergencyUnlock &&
                 !raw.IsDriverInstallActive &&
-                !raw.HasCode14PendingReboot &&
+                allowCode14EmergencyPreAuto &&
                 !raw.HasBackgroundWuDrivers)
             {
                 DriverGateState unlockedOverride = new DriverGateState
@@ -1721,14 +1724,15 @@ namespace WIS.HwTest
                 raw = new DriverGateState { IsUnlocked = true };
             }
 
-            // Odluka 1A: Vanredno otkljucavanje vazi iskljucivo kada instalacija drajvera NIJE aktivna,
-            // nema Code 14 restarta i nema BackgroundWu drajvera (tj. raw.CanEmergencyUnlock == true).
+            // Odluka 1A / IMP-127b: Vanredno otkljucavanje vazi kada instalacija drajvera NIJE aktivna,
+            // nema BackgroundWu drajvera i (nema Code 14 restarta ILI je dostignut limit driver_gate_reboots >= 2).
+            bool allowCode14Emergency = !raw.HasCode14PendingReboot || (raw.CanEmergencyUnlock && DriverReadinessGate.ReadDriverGateRebootCount() >= 2);
             if (!raw.IsUnlocked &&
                 _driverGateEmergencyUnlocked &&
                 !string.IsNullOrEmpty(_driverGateEmergencyOverrideReason) &&
                 raw.CanEmergencyUnlock &&
                 !raw.IsDriverInstallActive &&
-                !raw.HasCode14PendingReboot &&
+                allowCode14Emergency &&
                 !raw.HasBackgroundWuDrivers)
             {
                 DriverGateState unlockedOverride = new DriverGateState
@@ -1811,9 +1815,10 @@ namespace WIS.HwTest
                 }
                 if (_btnDriverGateEmergencyUnlock != null)
                 {
+                    bool allowCode14Emergency = !state.HasCode14PendingReboot || (state.CanEmergencyUnlock && DriverReadinessGate.ReadDriverGateRebootCount() >= 2);
                     bool canEmergency = state.CanEmergencyUnlock &&
                                         !state.IsDriverInstallActive &&
-                                        !state.HasCode14PendingReboot &&
+                                        allowCode14Emergency &&
                                         !state.HasBackgroundWuDrivers;
                     _btnDriverGateEmergencyUnlock.Visibility = canEmergency ? Visibility.Visible : Visibility.Collapsed;
                 }
@@ -1933,7 +1938,8 @@ namespace WIS.HwTest
                 return;
             }
 
-            if (!state.CanEmergencyUnlock || state.IsDriverInstallActive || state.HasCode14PendingReboot || state.HasBackgroundWuDrivers)
+            bool allowCode14Emergency = !state.HasCode14PendingReboot || (state.CanEmergencyUnlock && DriverReadinessGate.ReadDriverGateRebootCount() >= 2);
+            if (!state.CanEmergencyUnlock || state.IsDriverInstallActive || !allowCode14Emergency || state.HasBackgroundWuDrivers)
             {
                 MessageBox.Show(
                     HwTestLocalization.Pick(
@@ -4060,18 +4066,32 @@ namespace WIS.HwTest
             return false;
         }
 
-        private static bool IsSafePnpInstanceId(string instanceId)
+        /// <summary>
+        /// IMP-126: Proverava da li postoji uređaj sa Code 10, Code 31 ili Code 43 pogodan za pnputil /restart-device.
+        /// </summary>
+        private static bool HasRecoverablePnpErrorDevice(DriverGateState state)
         {
-            if (string.IsNullOrWhiteSpace(instanceId)) return false;
-            string trimmed = instanceId.Trim();
-            if (trimmed.Length < 4 || trimmed.Length > 240) return false;
-            return SafePnpInstanceIdRegex.IsMatch(trimmed);
+            if (state == null || state.ProblemDevices == null) return false;
+            for (int i = 0; i < state.ProblemDevices.Count; i++)
+            {
+                string entry = state.ProblemDevices[i];
+                if (string.IsNullOrEmpty(entry)) continue;
+                if (entry.IndexOf("(Code 10)", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    entry.IndexOf("(Code 31)", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    entry.IndexOf("(Code 43)", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
-        private int TryRecoverCode10DevicesViaPnpUtil()
+        /// <summary>
+        /// IMP-126b: Proverava da li postoji Display adapter sa aktivnom Code 43 greškom.
+        /// </summary>
+        private static bool HasDisplayCode43Error(out List<string> displayDevices)
         {
-            int restartedCount = 0;
-            List<string> code10Ids = new List<string>();
+            displayDevices = new List<string>();
             try
             {
                 EnumerationOptions opts = new EnumerationOptions
@@ -4082,7 +4102,7 @@ namespace WIS.HwTest
                 };
                 using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(
                     new ManagementScope(@"root\CIMV2"),
-                    new SelectQuery("SELECT DeviceID, PNPClass, HardwareID, ConfigManagerErrorCode FROM Win32_PnPEntity WHERE ConfigManagerErrorCode = 10"),
+                    new SelectQuery("SELECT Name, DeviceID, PNPClass, HardwareID, ConfigManagerErrorCode FROM Win32_PnPEntity WHERE PNPClass = 'Display' AND ConfigManagerErrorCode = 43"),
                     opts))
                 {
                     using (ManagementObjectCollection results = searcher.Get())
@@ -4094,11 +4114,107 @@ namespace WIS.HwTest
                             string[] hwIds = mo["HardwareID"] as string[];
                             bool hasHwId = hwIds != null && hwIds.Length > 0;
                             if (DriverReadinessGate.IsIgnoredPnpDevice(devId, pnpClass, hasHwId)) continue;
+                            string name = mo["Name"] != null ? mo["Name"].ToString().Trim() : devId;
+                            displayDevices.Add(string.Format("{0} (Code 43)", name));
+                        }
+                    }
+                }
+            }
+            catch { }
+            return displayDevices.Count > 0;
+        }
+
+        private static bool HasPersistentCode10Or43Devices(DriverGateState state)
+        {
+            if (state == null || state.ProblemDevices == null) return false;
+            for (int i = 0; i < state.ProblemDevices.Count; i++)
+            {
+                string entry = state.ProblemDevices[i];
+                if (string.IsNullOrEmpty(entry)) continue;
+                if (entry.IndexOf("(Code 43)", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    entry.IndexOf("(Code 10)", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static void PersistAutoGateUnresolvedErrorsToDeployState(List<string> unresolvedDevices)
+        {
+            try
+            {
+                const string statePath = @"C:\setup\deploy-state.json";
+                string dir = Path.GetDirectoryName(statePath);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                JavaScriptSerializer ser = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+                Dictionary<string, object> stateMap = null;
+                if (File.Exists(statePath))
+                {
+                    try
+                    {
+                        string existing = File.ReadAllText(statePath, Encoding.UTF8);
+                        if (!string.IsNullOrWhiteSpace(existing))
+                        {
+                            stateMap = ser.DeserializeObject(existing) as Dictionary<string, object>;
+                        }
+                    }
+                    catch { stateMap = null; }
+                }
+                if (stateMap == null) stateMap = new Dictionary<string, object>();
+                stateMap["auto_gate_unresolved_device_errors"] = unresolvedDevices != null ? new List<string>(unresolvedDevices) : new List<string>();
+                stateMap["timestamp"] = DateTime.Now.ToString("o");
+                File.WriteAllText(statePath, ser.Serialize(stateMap), Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        private static bool IsSafePnpInstanceId(string instanceId)
+        {
+            if (string.IsNullOrWhiteSpace(instanceId)) return false;
+            string trimmed = instanceId.Trim();
+            if (trimmed.Length < 4 || trimmed.Length > 240) return false;
+            return SafePnpInstanceIdRegex.IsMatch(trimmed);
+        }
+
+        private int TryRecoverCode10DevicesViaPnpUtil()
+        {
+            int restartedCount = 0;
+            List<string> recoverableIds = new List<string>();
+            try
+            {
+                EnumerationOptions opts = new EnumerationOptions
+                {
+                    Timeout = TimeSpan.FromMilliseconds(2500),
+                    ReturnImmediately = true,
+                    Rewindable = false
+                };
+                // IMP-126: Prošireno pnputil /restart-device sa Code 10 na Code 10, 31 i 43
+                using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(
+                    new ManagementScope(@"root\CIMV2"),
+                    new SelectQuery("SELECT Name, DeviceID, PNPClass, HardwareID, ConfigManagerErrorCode FROM Win32_PnPEntity WHERE ConfigManagerErrorCode = 10 OR ConfigManagerErrorCode = 31 OR ConfigManagerErrorCode = 43"),
+                    opts))
+                {
+                    using (ManagementObjectCollection results = searcher.Get())
+                    {
+                        foreach (ManagementObject mo in results)
+                        {
+                            string devName = mo["Name"] != null ? mo["Name"].ToString().Trim() : "";
+                            string devId = mo["DeviceID"] != null ? mo["DeviceID"].ToString().Trim() : "";
+                            string pnpClass = mo["PNPClass"] != null ? mo["PNPClass"].ToString().Trim() : "";
+                            string[] hwIds = mo["HardwareID"] as string[];
+                            bool hasHwId = hwIds != null && hwIds.Length > 0;
+                            if (DriverReadinessGate.IsIgnoredPnpDevice(devId, pnpClass, hasHwId)) continue;
+                            if (DriverReadinessGate.IsNonEssentialCompanionDevice(devName, devId, pnpClass)) continue;
                             if (!IsSafePnpInstanceId(devId)) continue;
-                            if (!code10Ids.Contains(devId))
+                            if (!recoverableIds.Contains(devId))
                             {
-                                code10Ids.Add(devId);
-                                if (code10Ids.Count >= 5) break;
+                                recoverableIds.Add(devId);
+                                if (recoverableIds.Count >= 5) break;
                             }
                         }
                     }
@@ -4110,9 +4226,9 @@ namespace WIS.HwTest
             string pnpUtilExe = !string.IsNullOrEmpty(sysDir) ? Path.Combine(sysDir, "pnputil.exe") : "pnputil.exe";
             if (!File.Exists(pnpUtilExe)) pnpUtilExe = "pnputil.exe";
 
-            for (int i = 0; i < code10Ids.Count; i++)
+            for (int i = 0; i < recoverableIds.Count; i++)
             {
-                string instanceId = code10Ids[i];
+                string instanceId = recoverableIds[i];
                 try
                 {
                     ProcessStartInfo psi = new ProcessStartInfo
@@ -4296,7 +4412,7 @@ namespace WIS.HwTest
                                     try { recCb("INFO", "Faza 5 (PreAutoDriverGate): Auto-oporavak drajvera (1/1)...", recoveryStartMsg); } catch { }
                                 }
 
-                                if (HasCode10ProblemDevice(preAutoGate))
+                                if (HasCode10ProblemDevice(preAutoGate) || HasRecoverablePnpErrorDevice(preAutoGate))
                                 {
                                     TryRecoverCode10DevicesViaPnpUtil();
                                     preAutoGate = EvaluatePreAutoDriverGateState();
@@ -4321,6 +4437,70 @@ namespace WIS.HwTest
                                     preAutoGate = EvaluatePreAutoDriverGateState();
                                     if (preAutoGate == null || preAutoGate.IsUnlocked || _driverGateEmergencyUnlocked)
                                     {
+                                        break;
+                                    }
+                                }
+
+                                // IMP-126b: Posle P5 oporavka: za Display Code 43 najviše 1 kontrolisani p5-gpu-settle-reboot.flag restart;
+                                // ako Code 43/Code 10 opstane posle oporavka i restarta, propusti ulaz u HwTest uz zapis auto_gate_unresolved_device_errors.
+                                if (preAutoGate != null && !preAutoGate.IsUnlocked && !_driverGateEmergencyUnlocked && !preAutoGate.IsDriverInstallActive)
+                                {
+                                    List<string> gpuCode43List;
+                                    if (HasDisplayCode43Error(out gpuCode43List) && !File.Exists(P5GpuSettleRebootFlagPath))
+                                    {
+                                        try
+                                        {
+                                            string flagDir = Path.GetDirectoryName(P5GpuSettleRebootFlagPath);
+                                            if (!string.IsNullOrEmpty(flagDir) && !Directory.Exists(flagDir))
+                                            {
+                                                Directory.CreateDirectory(flagDir);
+                                            }
+                                            File.WriteAllText(
+                                                P5GpuSettleRebootFlagPath,
+                                                DateTime.UtcNow.ToString("o") + " | " + string.Join("; ", gpuCode43List.ToArray()),
+                                                new UTF8Encoding(false));
+                                        }
+                                        catch { }
+
+                                        string gpuRebootMsg = string.Format(
+                                            "IMP-126b: Display adapter Code 43 opstao posle P5 oporavka ({0}) — pokrećem kontrolisani GPU settle restart (1/1)...",
+                                            string.Join(", ", gpuCode43List.ToArray()));
+                                        HwTestLogger.Warn("PRE_AUTO_DRIVER_GATE", gpuRebootMsg);
+                                        if (recCb != null)
+                                        {
+                                            try { recCb("WARN", "Faza 5: Kontrolisani restart za oporavak GPU Code 43 (1/1)...", gpuRebootMsg); } catch { }
+                                        }
+                                        try { SaveCheckpoint(""); } catch { }
+                                        _uefiBiosRebootRequested = true;
+                                        try
+                                        {
+                                            ProcessStartInfo rPsi = new ProcessStartInfo("shutdown.exe", "/r /t 5 /c \"WIS IMP-126b GPU Code 43 settle reboot\"")
+                                            {
+                                                UseShellExecute = false,
+                                                CreateNoWindow = true,
+                                                WindowStyle = ProcessWindowStyle.Hidden
+                                            };
+                                            Process.Start(rPsi);
+                                        }
+                                        catch (Exception rEx)
+                                        {
+                                            HwTestLogger.Error("PRE_AUTO_DRIVER_GATE", "IMP-126b: Neuspešan shutdown.exe restart: " + rEx.Message);
+                                        }
+                                        break;
+                                    }
+
+                                    if (HasPersistentCode10Or43Devices(preAutoGate))
+                                    {
+                                        _autoGateUnresolvedDeviceErrors = new List<string>(preAutoGate.ProblemDevices);
+                                        PersistAutoGateUnresolvedErrorsToDeployState(_autoGateUnresolvedDeviceErrors);
+                                        string passthroughMsg = string.Format(
+                                            "IMP-126b: Uređaji sa Code 43/Code 10 opstali posle P5 oporavka i restarta ({0}) — automatski propuštam ulaz u HwTest sa auto_gate_unresolved_device_errors kako bi auto_gpu/auto_network formalno zabeležio Fail.",
+                                            string.Join(", ", _autoGateUnresolvedDeviceErrors.ToArray()));
+                                        HwTestLogger.Warn("PRE_AUTO_DRIVER_GATE", passthroughMsg);
+                                        if (recCb != null)
+                                        {
+                                            try { recCb("WARN", "Faza 5: Propuštanje u HwTest radi formalnog beleženja Code 43/10 greške...", passthroughMsg); } catch { }
+                                        }
                                         break;
                                     }
                                 }
@@ -4699,11 +4879,21 @@ namespace WIS.HwTest
                                         _phase5CpuDurationSec = result.DurationSeconds;
                                         _phase5PeakCpuTemp = ExtractFloatDetail(result.Details, "peak_temp_c");
                                         _phase5MaxCpuThrottle = ExtractFloatDetail(result.Details, "max_throttle_pct");
-                                        bool reasonCrit = !string.IsNullOrEmpty(result.Reason) &&
-                                            result.Reason.IndexOf("KRITIČNO PREGREVANJE", StringComparison.OrdinalIgnoreCase) >= 0;
-                                        if ((_phase5PeakCpuTemp >= 95.0f) || (result.Status == TestStatus.Fail && reasonCrit))
+                                        if (result.Status == TestStatus.Pass)
                                         {
-                                            _phase5ThermalCritical = true;
+                                            // IMP-129 / IMP-121: Ako je auto_cpu prošao (uklj. PL2 grace), očisti stari thermal_critical
+                                            _phase5ThermalCritical = false;
+                                            _phase5ThermalNote = "";
+                                        }
+                                        else
+                                        {
+                                            bool reasonCrit = !string.IsNullOrEmpty(result.Reason) &&
+                                                (result.Reason.IndexOf("KRITIČNO PREGREVANJE", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                 result.Reason.IndexOf("过热", StringComparison.OrdinalIgnoreCase) >= 0);
+                                            if (result.Status == TestStatus.Fail && (_phase5PeakCpuTemp >= 95.0f || reasonCrit))
+                                            {
+                                                _phase5ThermalCritical = true;
+                                            }
                                         }
                                     }
                                 }
@@ -5082,22 +5272,27 @@ namespace WIS.HwTest
             if (_driverGateEmergencyUnlocked || !string.IsNullOrEmpty(_driverGateEmergencyOverrideReason))
             {
                 runResult.Summary["manual_driver_bypass"] = true;
-                runResult.Summary["driver_gate_emergency_override_reason"] = _driverGateEmergencyOverrideReason ?? "";
+                runResult.Summary["driver_gate_emergency_override_reason"] = HwTestLocalization.ToCanonicalSerbian(_driverGateEmergencyOverrideReason ?? "");
+            }
+            if (_autoGateUnresolvedDeviceErrors != null && _autoGateUnresolvedDeviceErrors.Count > 0)
+            {
+                runResult.Summary["auto_gate_unresolved_device_errors"] = new List<string>(_autoGateUnresolvedDeviceErrors);
             }
 
             foreach (TestItemResult t in _testItems)
             {
+                // IMP-128: UI ostaje na izabranom jeziku (SR/ZH), dok JSON karton uvek dobija kanonski SR/EN bez CJK karaktera
                 Dictionary<string, object> itemDict = new Dictionary<string, object>
                 {
                     { "id", t.Id },
-                    { "title", t.Title },
+                    { "title", HwTestLocalization.ToCanonicalSerbian(t.Title ?? "") },
                     { "automated", t.IsAutomated },
                     { "status", t.Status.ToString().ToUpperInvariant() },
                     { "warning", t.HasWarning },
-                    { "metric_summary", t.MetricSummary ?? "" },
+                    { "metric_summary", HwTestLocalization.ToCanonicalSerbian(t.MetricSummary ?? "") },
                     { "attempts", t.Attempts },
                     { "duration_s", t.DurationSeconds },
-                    { "reason", t.Reason ?? "" },
+                    { "reason", HwTestLocalization.ToCanonicalSerbian(t.Reason ?? "") },
                     { "details", t.Details ?? new Dictionary<string, object>() }
                 };
                 runResult.Tests.Add(itemDict);
@@ -5107,13 +5302,14 @@ namespace WIS.HwTest
             int cpuDurReport = _phase5CpuDurationSec > 0 ? _phase5CpuDurationSec : (cpuTest != null ? cpuTest.DurationSeconds : 0);
             float peakTempReport = _phase5PeakCpuTemp > 0f ? _phase5PeakCpuTemp : (cpuTest != null ? ExtractFloatDetail(cpuTest.Details, "peak_temp_c") : 0f);
             float maxThrotReport = _phase5MaxCpuThrottle > 0f ? _phase5MaxCpuThrottle : (cpuTest != null ? ExtractFloatDetail(cpuTest.Details, "max_throttle_pct") : 0f);
+            string canonicalThermalNote = HwTestLocalization.ToCanonicalSerbian(_phase5ThermalNote ?? "");
             Dictionary<string, object> phase5MetricsReport = new Dictionary<string, object>
             {
                 { "cpu_duration_sec", cpuDurReport },
                 { "peak_cpu_temp", (double)peakTempReport },
                 { "max_cpu_throttle", (double)maxThrotReport },
                 { "thermal_critical", _phase5ThermalCritical },
-                { "thermal_note", _phase5ThermalNote ?? "" }
+                { "thermal_note", canonicalThermalNote }
             };
 
             // Upis u JSON fajl (lokalno + trajna kopija u C:\Windows\Logs\WIS\hwtest-result.json + kopija pored exe-a u hwtest-logs/)
@@ -5132,12 +5328,16 @@ namespace WIS.HwTest
             if (_driverGateEmergencyUnlocked || !string.IsNullOrEmpty(_driverGateEmergencyOverrideReason))
             {
                 reportPayload["manual_driver_bypass"] = true;
-                reportPayload["driver_gate_emergency_override_reason"] = _driverGateEmergencyOverrideReason ?? "";
+                reportPayload["driver_gate_emergency_override_reason"] = HwTestLocalization.ToCanonicalSerbian(_driverGateEmergencyOverrideReason ?? "");
             }
-            if (!string.IsNullOrEmpty(_phase5ThermalNote))
+            if (_autoGateUnresolvedDeviceErrors != null && _autoGateUnresolvedDeviceErrors.Count > 0)
             {
-                reportPayload["thermal_note"] = _phase5ThermalNote;
-                reportPayload["notes"] = new List<object> { _phase5ThermalNote };
+                reportPayload["auto_gate_unresolved_device_errors"] = new List<string>(_autoGateUnresolvedDeviceErrors);
+            }
+            if (!string.IsNullOrEmpty(canonicalThermalNote))
+            {
+                reportPayload["thermal_note"] = canonicalThermalNote;
+                reportPayload["notes"] = new List<object> { canonicalThermalNote };
             }
             string json = SimpleJson.Serialize(reportPayload);
 
@@ -5348,10 +5548,10 @@ namespace WIS.HwTest
                         { "id", t.Id },
                         { "status", t.Status.ToString().ToUpperInvariant() },
                         { "warning", t.HasWarning },
-                        { "metric_summary", t.MetricSummary ?? "" },
+                        { "metric_summary", HwTestLocalization.ToCanonicalSerbian(t.MetricSummary ?? "") },
                         { "attempts", t.Attempts },
                         { "duration_s", t.DurationSeconds },
-                        { "reason", t.Reason ?? "" },
+                        { "reason", HwTestLocalization.ToCanonicalSerbian(t.Reason ?? "") },
                         { "details", t.Details ?? new Dictionary<string, object>() }
                     };
                     completedTests.Add(itemDict);
@@ -5369,7 +5569,7 @@ namespace WIS.HwTest
                 { "peak_cpu_temp", (double)peakCpuTemp },
                 { "max_cpu_throttle", (double)maxCpuThrot },
                 { "thermal_critical", _phase5ThermalCritical },
-                { "thermal_note", _phase5ThermalNote ?? "" }
+                { "thermal_note", HwTestLocalization.ToCanonicalSerbian(_phase5ThermalNote ?? "") }
             };
 
             Dictionary<string, object> payload = new Dictionary<string, object>
@@ -5380,7 +5580,7 @@ namespace WIS.HwTest
                 { "model", _modelName ?? "" },
                 { "reboot_reason_test_id", reasonId },
                 { "manual_driver_bypass", _driverGateEmergencyUnlocked },
-                { "driver_gate_emergency_override_reason", _driverGateEmergencyOverrideReason ?? "" },
+                { "driver_gate_emergency_override_reason", HwTestLocalization.ToCanonicalSerbian(_driverGateEmergencyOverrideReason ?? "") },
                 { "phase5_metrics", phase5Metrics },
                 { "completed_tests", completedTests }
             };
@@ -5706,16 +5906,25 @@ namespace WIS.HwTest
                                 if (string.Equals(item.Id, "auto_cpu", StringComparison.OrdinalIgnoreCase) &&
                                     (parsedStatus == TestStatus.Pass || parsedStatus == TestStatus.Fail))
                                 {
-                                    if (_phase5CpuDurationSec <= 0 && item.DurationSeconds > 0)
+                                    if (item.DurationSeconds > 0)
                                         _phase5CpuDurationSec = item.DurationSeconds;
                                     float pkDetail = ExtractFloatDetail(item.Details, "peak_temp_c");
-                                    if (_phase5PeakCpuTemp <= 0f && pkDetail > 0f)
+                                    if (pkDetail > 0f)
                                         _phase5PeakCpuTemp = pkDetail;
                                     float thDetail = ExtractFloatDetail(item.Details, "max_throttle_pct");
-                                    if (_phase5MaxCpuThrottle <= 0f && thDetail > 0f)
+                                    if (thDetail > 0f)
                                         _phase5MaxCpuThrottle = thDetail;
-                                    if (_phase5PeakCpuTemp >= 95.0f)
+
+                                    if (parsedStatus == TestStatus.Pass)
+                                    {
+                                        // IMP-129: Ponovljeni auto_cpu sa Status == Pass MORA očistiti stari thermal_critical
+                                        _phase5ThermalCritical = false;
+                                        _phase5ThermalNote = "";
+                                    }
+                                    else if (_phase5PeakCpuTemp >= 95.0f)
+                                    {
                                         _phase5ThermalCritical = true;
+                                    }
                                 }
 
                                 Border card;
@@ -5736,6 +5945,14 @@ namespace WIS.HwTest
                 {
                     HwTestLogger.Warn("CHECKPOINT_RESTORE", "Greška pri čitanju '" + path + "': " + ex.Message);
                 }
+            }
+
+            // IMP-129: Finalni guard — ako je konačni restaurirani auto_cpu Status == Pass, očisti stari thermal_critical
+            TestItemResult restoredCpuItem = FindItemById("auto_cpu");
+            if (restoredCpuItem != null && restoredCpuItem.Status == TestStatus.Pass)
+            {
+                _phase5ThermalCritical = false;
+                _phase5ThermalNote = "";
             }
 
             if (!string.IsNullOrEmpty(activeRebootReasonId))

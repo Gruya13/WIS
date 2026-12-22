@@ -1713,6 +1713,15 @@ namespace WIS.HwTest.Interop
             IntPtr pReserved);
 
         [DllImport("wlanapi.dll", SetLastError = true)]
+        public static extern uint WlanSetInterface(
+            IntPtr hClientHandle,
+            ref Guid pInterfaceGuid,
+            uint OpCode,
+            uint dwDataSize,
+            IntPtr pData,
+            IntPtr pReserved);
+
+        [DllImport("wlanapi.dll", SetLastError = true)]
         public static extern uint WlanQueryInterface(
             IntPtr hClientHandle,
             ref Guid pInterfaceGuid,
@@ -1869,6 +1878,113 @@ namespace WIS.HwTest.Interop
                     try { WlanCloseHandle(clientHandle, IntPtr.Zero); } catch { }
                 }
             }
+        }
+
+        /// <summary>
+        /// IMP-124: Ponovo uključuje softverski Wi-Fi radio (WlanSetInterface / wlan_intf_opcode_radio_state)
+        /// ako je tokom testa tastature slučajno aktiviran Airplane Mode / radio off taster.
+        /// </summary>
+        public static bool EnableWifiSoftwareRadio()
+        {
+            bool anyEnabled = false;
+            IntPtr clientHandle = IntPtr.Zero;
+            IntPtr pIfList = IntPtr.Zero;
+            try
+            {
+                uint negotiatedVersion;
+                if (WlanOpenHandle(2u, IntPtr.Zero, out negotiatedVersion, out clientHandle) != 0u || clientHandle == IntPtr.Zero)
+                {
+                    return false;
+                }
+                if (WlanEnumInterfaces(clientHandle, IntPtr.Zero, out pIfList) != 0u || pIfList == IntPtr.Zero)
+                {
+                    return false;
+                }
+
+                System.Collections.Generic.List<Guid> ifaces = CollectWlanInterfaceGuids(pIfList);
+                uint phyStructSize = (uint)Marshal.SizeOf(typeof(WLAN_PHY_RADIO_STATE));
+
+                for (int i = 0; i < ifaces.Count; i++)
+                {
+                    Guid ifaceGuid = ifaces[i];
+                    uint numPhys = 1u;
+                    IntPtr pRadioData = IntPtr.Zero;
+                    try
+                    {
+                        uint dataSize;
+                        uint opcodeValueType;
+                        uint qErr = WlanQueryInterface(
+                            clientHandle,
+                            ref ifaceGuid,
+                            wlan_intf_opcode_radio_state,
+                            IntPtr.Zero,
+                            out dataSize,
+                            out pRadioData,
+                            out opcodeValueType);
+                        if (qErr == 0u && pRadioData != IntPtr.Zero && dataSize >= 4u)
+                        {
+                            uint parsedPhys = unchecked((uint)Marshal.ReadInt32(pRadioData, 0));
+                            if (parsedPhys > 0u && parsedPhys <= 64u)
+                            {
+                                numPhys = parsedPhys;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        if (pRadioData != IntPtr.Zero)
+                        {
+                            try { WlanFreeMemory(pRadioData); } catch { }
+                        }
+                    }
+
+                    for (uint phyIdx = 0u; phyIdx < numPhys; phyIdx++)
+                    {
+                        WLAN_PHY_RADIO_STATE targetState = new WLAN_PHY_RADIO_STATE();
+                        targetState.dwPhyIndex = phyIdx;
+                        targetState.dot11SoftwareRadioState = (uint)DOT11_RADIO_STATE.dot11_radio_state_on;
+                        targetState.dot11HardwareRadioState = (uint)DOT11_RADIO_STATE.dot11_radio_state_unknown;
+
+                        IntPtr pSet = IntPtr.Zero;
+                        try
+                        {
+                            pSet = Marshal.AllocHGlobal((int)phyStructSize);
+                            Marshal.StructureToPtr(targetState, pSet, false);
+                            uint setErr = WlanSetInterface(
+                                clientHandle,
+                                ref ifaceGuid,
+                                wlan_intf_opcode_radio_state,
+                                phyStructSize,
+                                pSet,
+                                IntPtr.Zero);
+                            if (setErr == 0u)
+                            {
+                                anyEnabled = true;
+                            }
+                        }
+                        finally
+                        {
+                            if (pSet != IntPtr.Zero)
+                            {
+                                try { Marshal.FreeHGlobal(pSet); } catch { }
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (pIfList != IntPtr.Zero)
+                {
+                    try { WlanFreeMemory(pIfList); } catch { }
+                }
+                if (clientHandle != IntPtr.Zero)
+                {
+                    try { WlanCloseHandle(clientHandle, IntPtr.Zero); } catch { }
+                }
+            }
+            return anyEnabled;
         }
 
         public static WlanBssScanSummary GetWlanBssScanSummary(string targetServiceSsid)
@@ -2204,6 +2320,124 @@ namespace WIS.HwTest.Interop
             }
             catch { }
             return false;
+        }
+
+        /// <summary>
+        /// IMP-132: Snapshot stanja HKLM ConsentStore\location radi bezbednog privremenog omogućavanja i vraćanja posle WLAN skeniranja.
+        /// </summary>
+        public class LocationConsentBackup
+        {
+            public bool Applied { get; set; }
+            public bool HadRootValue { get; set; }
+            public string PreviousRootValue { get; set; }
+            public bool HadNonPackagedValue { get; set; }
+            public string PreviousNonPackagedValue { get; set; }
+        }
+
+        /// <summary>
+        /// IMP-132 (Win 11 24H2): Privremeno postavlja HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location -> Allow
+        /// radi pasivnog Wi-Fi RF skeniranja na starijim/ne-SetupComplete sesijama. Obavezno pozvati RestoreLocationConsent u finally bloku!
+        /// </summary>
+        public static LocationConsentBackup TryTemporarilyAllowLocationConsent()
+        {
+            const string rootSubKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location";
+            const string nonPkgSubKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location\NonPackaged";
+
+            LocationConsentBackup backup = new LocationConsentBackup();
+            try
+            {
+                Microsoft.Win32.RegistryView regView = Environment.Is64BitOperatingSystem
+                    ? Microsoft.Win32.RegistryView.Registry64
+                    : Microsoft.Win32.RegistryView.Default;
+
+                using (Microsoft.Win32.RegistryKey hklm = Microsoft.Win32.RegistryKey.OpenBaseKey(
+                    Microsoft.Win32.RegistryHive.LocalMachine, regView))
+                {
+                    using (Microsoft.Win32.RegistryKey rootKey = hklm.CreateSubKey(rootSubKey))
+                    {
+                        if (rootKey != null)
+                        {
+                            object prev = rootKey.GetValue("Value");
+                            if (prev != null)
+                            {
+                                backup.HadRootValue = true;
+                                backup.PreviousRootValue = prev.ToString();
+                            }
+                            rootKey.SetValue("Value", "Allow", Microsoft.Win32.RegistryValueKind.String);
+                            backup.Applied = true;
+                        }
+                    }
+
+                    using (Microsoft.Win32.RegistryKey nonPkgKey = hklm.CreateSubKey(nonPkgSubKey))
+                    {
+                        if (nonPkgKey != null)
+                        {
+                            object prev = nonPkgKey.GetValue("Value");
+                            if (prev != null)
+                            {
+                                backup.HadNonPackagedValue = true;
+                                backup.PreviousNonPackagedValue = prev.ToString();
+                            }
+                            nonPkgKey.SetValue("Value", "Allow", Microsoft.Win32.RegistryValueKind.String);
+                            backup.Applied = true;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return backup;
+        }
+
+        /// <summary>
+        /// IMP-132: Bezbedno vraća prethodnu vrednost HKLM ConsentStore\location nakon privremenog WLAN RF skeniranja.
+        /// </summary>
+        public static void RestoreLocationConsent(LocationConsentBackup backup)
+        {
+            if (backup == null || !backup.Applied) return;
+            const string rootSubKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location";
+            const string nonPkgSubKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location\NonPackaged";
+
+            try
+            {
+                Microsoft.Win32.RegistryView regView = Environment.Is64BitOperatingSystem
+                    ? Microsoft.Win32.RegistryView.Registry64
+                    : Microsoft.Win32.RegistryView.Default;
+
+                using (Microsoft.Win32.RegistryKey hklm = Microsoft.Win32.RegistryKey.OpenBaseKey(
+                    Microsoft.Win32.RegistryHive.LocalMachine, regView))
+                {
+                    using (Microsoft.Win32.RegistryKey rootKey = hklm.OpenSubKey(rootSubKey, true))
+                    {
+                        if (rootKey != null)
+                        {
+                            if (backup.HadRootValue)
+                            {
+                                rootKey.SetValue("Value", backup.PreviousRootValue ?? "", Microsoft.Win32.RegistryValueKind.String);
+                            }
+                            else
+                            {
+                                try { rootKey.DeleteValue("Value", false); } catch { }
+                            }
+                        }
+                    }
+
+                    using (Microsoft.Win32.RegistryKey nonPkgKey = hklm.OpenSubKey(nonPkgSubKey, true))
+                    {
+                        if (nonPkgKey != null)
+                        {
+                            if (backup.HadNonPackagedValue)
+                            {
+                                nonPkgKey.SetValue("Value", backup.PreviousNonPackagedValue ?? "", Microsoft.Win32.RegistryValueKind.String);
+                            }
+                            else
+                            {
+                                try { nonPkgKey.DeleteValue("Value", false); } catch { }
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
         }
 
         public static bool IsLocationPolicyDisabled()

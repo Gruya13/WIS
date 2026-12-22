@@ -197,6 +197,132 @@ namespace WIS.HwTest.Core
             return text;
         }
 
+        private static readonly Regex CjkCharRegex = new Regex(
+            @"[\u3400-\u4DBF\u4E00-\u9FFF\u3000-\u303F\uFF00-\uFFEF]",
+            RegexOptions.Compiled);
+
+        /// <summary>
+        /// IMP-128: Proverava da li tekst sadrži CJK karaktere.
+        /// </summary>
+        public static bool ContainsCjk(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            return CjkCharRegex.IsMatch(text);
+        }
+
+        /// <summary>
+        /// IMP-128: Konvertuje potencijalno lokalizovani (ZH) string u kanonski srpski/engleski za JSON karton
+        /// (bez menjanja trenutnog jezika UI prikaza).
+        /// </summary>
+        public static string ToCanonicalSerbian(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return text;
+            if (!ContainsCjk(text)) return text;
+
+            string hit;
+            lock (_syncLock)
+            {
+                if (_zhToSr.TryGetValue(text, out hit) && !string.IsNullOrEmpty(hit))
+                {
+                    return hit;
+                }
+            }
+
+            // Složen oblik sa prefiksom upozorenja (npr. "警告: a; b")
+            if (text.StartsWith("警告:", StringComparison.Ordinal) || text.StartsWith("警告：", StringComparison.Ordinal))
+            {
+                string rest = text.Substring(3).Trim();
+                string[] parts = rest.Split(new string[] { "; ", "；" }, StringSplitOptions.RemoveEmptyEntries);
+                for (int p = 0; p < parts.Length; p++)
+                {
+                    parts[p] = ToCanonicalSerbian(parts[p].Trim());
+                }
+                return "UPOZORENJE: " + string.Join("; ", parts);
+            }
+
+            string[][] snapshot;
+            lock (_syncLock)
+            {
+                snapshot = _templates.ToArray();
+            }
+            for (int i = 0; i < snapshot.Length; i++)
+            {
+                string srFmt = snapshot[i][0];
+                string zhFmt = snapshot[i][1];
+                if (string.IsNullOrEmpty(zhFmt) || zhFmt.IndexOf('{') < 0) continue;
+                Regex rx = GetTemplateRegex(zhFmt);
+                Match m = rx.Match(text);
+                if (!m.Success) continue;
+
+                int maxIdx = -1;
+                foreach (Match pm in Regex.Matches(zhFmt, @"\{(\d+)"))
+                {
+                    int n = int.Parse(pm.Groups[1].Value);
+                    if (n > maxIdx) maxIdx = n;
+                }
+                object[] args = new object[maxIdx + 1];
+                for (int a = 0; a <= maxIdx; a++)
+                {
+                    Group g = m.Groups["a" + a];
+                    string argVal = g.Success ? g.Value : string.Empty;
+                    args[a] = ContainsCjk(argVal) ? ToCanonicalSerbian(argVal) : argVal;
+                }
+                try
+                {
+                    string converted = string.Format(srFmt, args);
+                    if (!ContainsCjk(converted)) return converted;
+                }
+                catch { }
+            }
+
+            // Parcijalna zamena za složene " | " ili "; " segmente (npr. MetricSummary / složeni reason)
+            if (text.IndexOf(" | ", StringComparison.Ordinal) >= 0)
+            {
+                string[] segs = text.Split(new string[] { " | " }, StringSplitOptions.None);
+                bool anyChanged = false;
+                for (int s = 0; s < segs.Length; s++)
+                {
+                    string conv = ToCanonicalSerbian(segs[s]);
+                    if (!string.Equals(conv, segs[s], StringComparison.Ordinal))
+                    {
+                        segs[s] = conv;
+                        anyChanged = true;
+                    }
+                }
+                if (anyChanged)
+                {
+                    string joined = string.Join(" | ", segs);
+                    if (!ContainsCjk(joined)) return joined;
+                    text = joined;
+                }
+            }
+            if (text.IndexOf("; ", StringComparison.Ordinal) >= 0)
+            {
+                string[] segs = text.Split(new string[] { "; " }, StringSplitOptions.None);
+                bool anyChanged = false;
+                for (int s = 0; s < segs.Length; s++)
+                {
+                    string conv = ToCanonicalSerbian(segs[s]);
+                    if (!string.Equals(conv, segs[s], StringComparison.Ordinal))
+                    {
+                        segs[s] = conv;
+                        anyChanged = true;
+                    }
+                }
+                if (anyChanged)
+                {
+                    string joined = string.Join("; ", segs);
+                    if (!ContainsCjk(joined)) return joined;
+                    text = joined;
+                }
+            }
+
+            // Poslednji guard: ako je ostao neregistrovan CJK tekst, očisti CJK karaktere da kanonski JSON ostane bez CJK
+            string cleaned = CjkCharRegex.Replace(text, " ");
+            cleaned = Regex.Replace(cleaned, @"\s+", " ").Trim();
+            return cleaned;
+        }
+
         private static Regex GetTemplateRegex(string fmt)
         {
             lock (_syncLock)

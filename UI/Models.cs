@@ -636,6 +636,7 @@ namespace WIS.UI
                     case "SKIPPED":
                         return CreateFrozenBrush(52, 73, 94); // Plavo-siva #34495E
                     case "WAIT":
+                    case "PENDING":
                     default:
                         return CreateFrozenBrush(65, 65, 70); // Dark Gray
                 }
@@ -676,6 +677,7 @@ namespace WIS.UI
                     case "SKIPPED_USER":
                     case "SKIPPED": return LocalizationService.Get("MdlAppStatusSkipped", "⏭ PRESKOČENO");
                     case "WAIT":
+                    case "PENDING":
                     default: return LocalizationService.Get("MdlAppStatusWait", "⏳ ČEKA");
                 }
             }
@@ -1390,15 +1392,50 @@ namespace WIS.UI
         }
 
         private bool _hasTouchscreen = false;
+        private bool _hasAuthoritativeTouchscreenVerdict = false;
         public bool HasTouchscreen
         {
             get { return _hasTouchscreen; }
             set { if (SetProperty(ref _hasTouchscreen, value)) RebuildOverviewPeripherals(false); }
         }
+        public bool HasAuthoritativeTouchscreenVerdict
+        {
+            get { return _hasAuthoritativeTouchscreenVerdict; }
+            set { SetProperty(ref _hasAuthoritativeTouchscreenVerdict, value); }
+        }
         private string _touchscreenStatus = LocalizationService.Get("MdlDetecting", "Detekcija...");
         public string TouchscreenStatus { get { return _touchscreenStatus; } set { SetProperty(ref _touchscreenStatus, value); } }
         private SolidColorBrush _touchscreenBrush = CreateFrozenBrush(136, 136, 136);
         public SolidColorBrush TouchscreenBrush { get { return _touchscreenBrush; } set { SetProperty(ref _touchscreenBrush, value); } }
+
+        /// <summary>
+        /// IMP-137: Primenjuje autoritativnu odluku za touchscreen (iz Faze 5 HwTest-a) tako da kasniji WMI refresh ne može da je pregazi sa false.
+        /// </summary>
+        public void ApplyTouchscreenVerdict(bool hasTouch, string status)
+        {
+            _hasAuthoritativeTouchscreenVerdict = true;
+            _hasTouchscreen = hasTouch;
+            if (hasTouch)
+            {
+                _touchscreenStatus = !string.IsNullOrWhiteSpace(status)
+                    ? status.Trim()
+                    : LocalizationService.Get("HwTouchYesSimple", "🖐️ Podržan (Touchscreen)");
+                _touchscreenBrush = CreateFrozenBrush(78, 201, 176);
+            }
+            else
+            {
+                _touchscreenStatus = !string.IsNullOrWhiteSpace(status)
+                    ? status.Trim()
+                    : LocalizationService.Get("HwTouchNo", "Nije detektovan (Standardni displej)");
+                _touchscreenBrush = CreateFrozenBrush(136, 136, 136);
+            }
+
+            OnPropertyChanged("HasTouchscreen");
+            OnPropertyChanged("TouchscreenStatus");
+            OnPropertyChanged("TouchscreenBrush");
+            OnPropertyChanged("HasAuthoritativeTouchscreenVerdict");
+            RebuildOverviewPeripherals(true);
+        }
 
         // Matična ploča & BIOS
         private string _motherboardModel = LocalizationService.Get("MdlHwLoadingMb", "Učitavanje ploče...");
@@ -1428,6 +1465,7 @@ namespace WIS.UI
 
         private string _irCameraStatus = LocalizationService.Get("MdlHwDetectingIr", "Detekcija IR...");
         private bool _hasIrCamera = false;
+        private bool _hasAuthoritativeIrCameraVerdict = false;
         private SolidColorBrush _irCameraBrush = CreateFrozenBrush(136, 136, 136);
 
         public string IrCameraStatus { get { return _irCameraStatus; } set { SetProperty(ref _irCameraStatus, value); } }
@@ -1436,7 +1474,42 @@ namespace WIS.UI
             get { return _hasIrCamera; }
             set { if (SetProperty(ref _hasIrCamera, value)) RebuildOverviewPeripherals(false); }
         }
+        public bool HasAuthoritativeIrCameraVerdict
+        {
+            get { return _hasAuthoritativeIrCameraVerdict; }
+            set { SetProperty(ref _hasAuthoritativeIrCameraVerdict, value); }
+        }
         public SolidColorBrush IrCameraBrush { get { return _irCameraBrush; } set { SetProperty(ref _irCameraBrush, value); } }
+
+        /// <summary>
+        /// IMP-137: Primenjuje autoritativnu odluku za IR kameru (iz Faze 5 HwTest-a) tako da kasniji WMI refresh ne može da je pregazi sa false.
+        /// </summary>
+        public void ApplyIrCameraVerdict(bool hasIr, string nameOrStatus)
+        {
+            _hasAuthoritativeIrCameraVerdict = true;
+            _hasIrCamera = hasIr;
+            if (hasIr)
+            {
+                string trimmed = !string.IsNullOrWhiteSpace(nameOrStatus) ? nameOrStatus.Trim() : "";
+                _irCameraStatus = !string.IsNullOrEmpty(trimmed)
+                    ? trimmed
+                    : LocalizationService.Instance.GetString("HwIrYes", "👁️ Da (Windows Hello Face)");
+                _irCameraBrush = CreateFrozenBrush(78, 201, 176);
+            }
+            else
+            {
+                _irCameraStatus = !string.IsNullOrWhiteSpace(nameOrStatus)
+                    ? nameOrStatus.Trim()
+                    : LocalizationService.Instance.GetString("HwIrNo", "Ne (Standardna RGB kamera)");
+                _irCameraBrush = CreateFrozenBrush(136, 136, 136);
+            }
+
+            OnPropertyChanged("HasIrCamera");
+            OnPropertyChanged("IrCameraStatus");
+            OnPropertyChanged("IrCameraBrush");
+            OnPropertyChanged("HasAuthoritativeIrCameraVerdict");
+            RebuildOverviewPeripherals(true);
+        }
 
         private string _backlitKeyboardStatus = LocalizationService.Get("MdlDetecting", "Detekcija...");
         private bool _hasBacklitKeyboard = false;
@@ -1530,6 +1603,7 @@ namespace WIS.UI
 
         private string _fingerprintSensor = LocalizationService.Get("MdlHwDetectingSensor", "Detekcija senzora...");
         private bool _hasFingerprint = false;
+        private bool _hasAuthoritativeFingerprintVerdict = false;
         private SolidColorBrush _fingerprintBrush = CreateFrozenBrush(136, 136, 136);
 
         public string FingerprintSensor { get { return _fingerprintSensor; } set { SetProperty(ref _fingerprintSensor, value); } }
@@ -1538,7 +1612,52 @@ namespace WIS.UI
             get { return _hasFingerprint; }
             set { if (SetProperty(ref _hasFingerprint, value)) RebuildOverviewPeripherals(false); }
         }
+        public bool HasAuthoritativeFingerprintVerdict
+        {
+            get { return _hasAuthoritativeFingerprintVerdict; }
+            set { SetProperty(ref _hasAuthoritativeFingerprintVerdict, value); }
+        }
         public SolidColorBrush FingerprintBrush { get { return _fingerprintBrush; } set { SetProperty(ref _fingerprintBrush, value); } }
+
+        /// <summary>
+        /// IMP-137: Primenjuje autoritativnu odluku za čitač otiska prsta (iz Faze 5 HwTest-a) tako da kasniji WMI refresh ne može da je pregazi sa false.
+        /// </summary>
+        public void ApplyFingerprintVerdict(bool hasFp, string nameOrStatus)
+        {
+            _hasAuthoritativeFingerprintVerdict = true;
+            _hasFingerprint = hasFp;
+            if (hasFp)
+            {
+                string trimmed = !string.IsNullOrWhiteSpace(nameOrStatus) ? nameOrStatus.Trim() : "";
+                if (!string.IsNullOrEmpty(trimmed))
+                {
+                    _fingerprintDeviceName = trimmed;
+                    _fingerprintSensor = trimmed.IndexOf("Da", StringComparison.OrdinalIgnoreCase) >= 0 || trimmed.StartsWith("👆", StringComparison.Ordinal)
+                        ? trimmed
+                        : string.Format(LocalizationService.Instance.GetString("HwFpYes", "👆 Da ({0})"), trimmed);
+                }
+                else
+                {
+                    string fallbackName = !string.IsNullOrWhiteSpace(_fingerprintDeviceName) ? _fingerprintDeviceName : "Fingerprint";
+                    _fingerprintSensor = string.Format(LocalizationService.Instance.GetString("HwFpYes", "👆 Da ({0})"), fallbackName);
+                }
+                _fingerprintBrush = CreateFrozenBrush(78, 201, 176);
+            }
+            else
+            {
+                _fingerprintSensor = !string.IsNullOrWhiteSpace(nameOrStatus)
+                    ? nameOrStatus.Trim()
+                    : LocalizationService.Instance.GetString("HwFpNo", "Nije detektovan");
+                _fingerprintBrush = CreateFrozenBrush(136, 136, 136);
+            }
+
+            OnPropertyChanged("HasFingerprint");
+            OnPropertyChanged("FingerprintDeviceName");
+            OnPropertyChanged("FingerprintSensor");
+            OnPropertyChanged("FingerprintBrush");
+            OnPropertyChanged("HasAuthoritativeFingerprintVerdict");
+            RebuildOverviewPeripherals(true);
+        }
 
         // Model panela, osvetljenje i raspon boja (v2.14.0 - HW-03)
         private string _displayModel = "N/A";
@@ -3562,6 +3681,24 @@ namespace WIS.UI
                     {
                         UpdateAppStatus("BatteryBar", "SKIPPED", LocalizationService.Get("MdlAppNotApplicableDesktop", "Nije primenjivo na desktopu"));
                     }
+                    else if (_currentPhase < 4)
+                    {
+                        // IMP-118: Na laptopu u P2/P3 BatteryBar je PENDING dok se ne instalira u P4
+                        bool bbCurrentlySkipped = false;
+                        lock (_appsSnapshotLock)
+                        {
+                            string curBb;
+                            if (_appsSnapshot.TryGetValue("BatteryBar", out curBb) &&
+                                string.Equals(curBb, "SKIPPED", StringComparison.OrdinalIgnoreCase))
+                            {
+                                bbCurrentlySkipped = true;
+                            }
+                        }
+                        if (bbCurrentlySkipped)
+                        {
+                            UpdateAppStatus("BatteryBar", "PENDING", LocalizationService.Get("MdlAppDetailQueue", "U redu čekanja"));
+                        }
+                    }
                 }
             }
         }
@@ -4894,7 +5031,7 @@ namespace WIS.UI
                 Apps.Add(new AppItem { Id = "Acrobat", Name = "Adobe Acrobat Pro", IconGlyph = "📄", Status = "WAIT", Detail = queueTxt });
                 Apps.Add(new AppItem { Id = "Office", Name = "Microsoft Office 2024", IconGlyph = "📊", Status = "WAIT", Detail = queueTxt });
 
-                if (!_isLaptop || _batteryHealth <= 0)
+                if (!_isLaptop)
                 {
                     var batApp = new AppItem { Id = "BatteryBar", Name = "BatteryBar", IconGlyph = "🔋", Status = "SKIPPED" };
                     batApp.SetLocalizedDetail("MdlAppNotApplicableDesktop", "Nije primenjivo na desktopu");
@@ -4902,7 +5039,8 @@ namespace WIS.UI
                 }
                 else
                 {
-                    var batApp = new AppItem { Id = "BatteryBar", Name = "BatteryBar", IconGlyph = "🔋", Status = "WAIT" };
+                    // IMP-118: Na laptopu BatteryBar čeka Fazu 4 kao PENDING (ne SKIPPED pre detekcije baterije)
+                    var batApp = new AppItem { Id = "BatteryBar", Name = "BatteryBar", IconGlyph = "🔋", Status = "PENDING" };
                     batApp.SetLocalizedDetail("MdlAppDetailQueue", "U redu čekanja");
                     Apps.Add(batApp);
                 }
@@ -5351,6 +5489,7 @@ namespace WIS.UI
                         {
                             if (app.Status == "OK") app.SetLocalizedDetail("MdlAppDetailOk", "Instalacija uspešno verifikovana");
                             else if (app.Status == "RUNNING") app.SetLocalizedDetail("MdlAppDetailRunning", "Instalacija paketa u toku...");
+                            else if (app.Status == "PENDING" || app.Status == "WAIT") app.SetLocalizedDetail("MdlAppDetailQueue", "U redu čekanja");
                             else if (app.Status == "WARN") app.SetLocalizedDetail("MdlAppDetailWarn", "Instalacija nije potvrđena");
                             else if (app.Status == "ERROR") app.SetLocalizedDetail("MdlAppDetailError", "Greška tokom instalacije");
                         }

@@ -6009,8 +6009,9 @@ namespace WIS.UI
                     }
                     else
                     {
+                        // IMP-127b: Kada je driver_gate_reboots >= 2 i instalacija drajvera nije aktivna, CanEmergencyUnlock je omogućeno u PreAutoDriverGate
                         string maxRebootWarn = string.Format(
-                            "Code 14 / restart zahtev je i dalje aktivan, ali je limit automatskih restarta dostignut ({0}/2) — nastavljam u PreAutoDriverGate.",
+                            "Code 14 / restart zahtev je i dalje aktivan, ali je limit automatskih restarta dostignut ({0}/2) — nastavljam u PreAutoDriverGate sa omogućenim vanrednim otključavanjem (CanEmergencyUnlock=true).",
                             gateReboots);
                         if (_telemetryService != null)
                         {
@@ -6023,6 +6024,7 @@ namespace WIS.UI
                                 ViewModel.AddLog("WARN", "DriverGate", maxRebootWarn);
                             }
                         }));
+                        NotifyHwTestDriverStateChanged(true);
                     }
                 }
 
@@ -7735,8 +7737,8 @@ namespace WIS.UI
                     }
                 }
 
-                // BatteryBar
-                if (!hydrated.ContainsKey("BatteryBar") || hydrated["BatteryBar"] == "WAIT")
+                // BatteryBar (IMP-118: na laptopu u P2/P3 ostaje PENDING dok se ne instalira u P4, ne SKIPPED)
+                if (!hydrated.ContainsKey("BatteryBar") || hydrated["BatteryBar"] == "WAIT" || hydrated["BatteryBar"] == "PENDING")
                 {
                     string[] bbPaths = new string[]
                     {
@@ -7747,6 +7749,10 @@ namespace WIS.UI
                     if (ExistsAnyFileOrAppPath(bbPaths, null))
                     {
                         hydrated["BatteryBar"] = "OK";
+                    }
+                    else if (ViewModel != null && ViewModel.IsLaptop && ViewModel.CurrentPhase < 4)
+                    {
+                        hydrated["BatteryBar"] = "PENDING";
                     }
                     else
                     {
@@ -7765,9 +7771,10 @@ namespace WIS.UI
                     }
                 }
 
-                // License (iz C:\setup\license-status.json)
-                if (!hydrated.ContainsKey("License") || hydrated["License"] == "WAIT")
+                // License (iz C:\setup\license-status.json; IMP-120: ne sme ostati RUNNING u P4/P5/P6)
+                if (!hydrated.ContainsKey("License") || hydrated["License"] == "WAIT" || hydrated["License"] == "RUNNING")
                 {
+                    bool licenseResolved = false;
                     string licPath = @"C:\setup\license-status.json";
                     if (File.Exists(licPath))
                     {
@@ -7779,7 +7786,13 @@ namespace WIS.UI
                             bool offInst = licRoot["office_installed"].AsBool(hasOffice);
                             bool offAct = licRoot["office_activated"].AsBool(false);
                             hydrated["License"] = (winAct && (!offInst || offAct)) ? "OK" : "WARN";
+                            licenseResolved = true;
                         }
+                    }
+                    if (!licenseResolved && hydrated.ContainsKey("License") && hydrated["License"] == "RUNNING" &&
+                        ViewModel != null && ViewModel.CurrentPhase >= 4)
+                    {
+                        hydrated["License"] = "WARN";
                     }
                 }
             }
@@ -10457,6 +10470,166 @@ namespace WIS.UI
             }
         }
 
+        /// <summary>
+        /// IMP-133: Proverava da li Autopilot rezultat ukazuje na izostanak ZTD odgovora (UNVERIFIED_NO_ZTD_RESPONSE).
+        /// </summary>
+        private static bool IsZtdUnverifiedNoResponse(JsonNode root)
+        {
+            if (root == null || !root.IsObject) return false;
+            string matrix = root["matrix_code"].AsString(root["status"].AsString(root["MatrixCode"].AsString(""))).Trim().ToUpperInvariant();
+            if (matrix.IndexOf("UNVERIFIED_NO_ZTD_RESPONSE", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+            string topErr = root["error_code"].AsString("").Trim().ToUpperInvariant();
+            if (topErr.IndexOf("UNVERIFIED_NO_ZTD_RESPONSE", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+            JsonNode cz = root["cloud_ztd"];
+            if (cz != null && cz.IsObject)
+            {
+                string czErr = cz["error_code"].AsString("").Trim().ToUpperInvariant();
+                string czRaw = cz["raw_status_message"].AsString("").Trim().ToUpperInvariant();
+                if (czErr.IndexOf("UNVERIFIED_NO_ZTD_RESPONSE", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    czRaw.IndexOf("UNVERIFIED_NO_ZTD_RESPONSE", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+            JsonNode ztd = root["ztd_inspection"];
+            if (ztd != null && ztd.IsObject)
+            {
+                string ztdSt = ztd["status"].AsString("").Trim().ToUpperInvariant();
+                if (ztdSt.IndexOf("UNVERIFIED_NO_ZTD_RESPONSE", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private bool HasActiveNetworkForAutopilotRetry()
+        {
+            try
+            {
+                if (ViewModel != null)
+                {
+                    string ip = (ViewModel.IpAddress ?? "").Trim();
+                    if (!string.IsNullOrEmpty(ip) &&
+                        !ip.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase) &&
+                        !ip.StartsWith("127.", StringComparison.OrdinalIgnoreCase) &&
+                        !ip.StartsWith("169.254.", StringComparison.OrdinalIgnoreCase) &&
+                        !ip.Equals("0.0.0.0", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+                if (!NetworkInterface.GetIsNetworkAvailable()) return false;
+                NetworkInterface[] nics = NetworkInterface.GetAllNetworkInterfaces();
+                for (int i = 0; i < nics.Length; i++)
+                {
+                    NetworkInterface nic = nics[i];
+                    if (nic == null || nic.OperationalStatus != OperationalStatus.Up) continue;
+                    if (nic.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
+                        nic.NetworkInterfaceType == NetworkInterfaceType.Tunnel) continue;
+                    IPInterfaceProperties props = nic.GetIPProperties();
+                    if (props == null || props.UnicastAddresses == null) continue;
+                    for (int j = 0; j < props.UnicastAddresses.Count; j++)
+                    {
+                        UnicastIPAddressInformation ua = props.UnicastAddresses[j];
+                        if (ua == null || ua.Address == null) continue;
+                        if (ua.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                        {
+                            string addr = ua.Address.ToString();
+                            if (!addr.StartsWith("127.", StringComparison.Ordinal) &&
+                                !addr.StartsWith("169.254.", StringComparison.Ordinal))
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private string RunAutopilotAuditorOnce(string toolPath, bool isNativeAuditor)
+        {
+            ProcessStartInfo psi;
+            if (isNativeAuditor)
+            {
+                psi = new ProcessStartInfo
+                {
+                    FileName = toolPath,
+                    Arguments = "--json --silent",
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden,
+                    StandardOutputEncoding = Encoding.UTF8
+                };
+            }
+            else
+            {
+                psi = new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = string.Format("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{0}\" -JsonOutput", toolPath),
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden,
+                    StandardOutputEncoding = Encoding.UTF8
+                };
+            }
+
+            StringBuilder stdoutBuilder = new StringBuilder();
+            object syncLock = new object();
+            using (Process proc = Process.Start(psi))
+            {
+                proc.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                {
+                    if (e.Data == null) return;
+                    lock (syncLock)
+                    {
+                        stdoutBuilder.AppendLine(e.Data);
+                    }
+                };
+                proc.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) { };
+                proc.BeginOutputReadLine();
+                proc.BeginErrorReadLine();
+                if (!proc.WaitForExit(60000))
+                {
+                    try { proc.Kill(); } catch { }
+                }
+                else
+                {
+                    proc.WaitForExit();
+                }
+            }
+
+            string fullOutput;
+            lock (syncLock)
+            {
+                fullOutput = stdoutBuilder.ToString();
+            }
+
+            if (!string.IsNullOrEmpty(fullOutput))
+            {
+                int firstBrace = fullOutput.IndexOf('{');
+                int lastBrace = fullOutput.LastIndexOf('}');
+                if (firstBrace >= 0 && lastBrace > firstBrace)
+                {
+                    return fullOutput.Substring(firstBrace, lastBrace - firstBrace + 1).Trim();
+                }
+            }
+            return null;
+        }
+
         private void ExecuteAutopilotScanWork()
         {
             JsonNode cachedNode = null;
@@ -10495,85 +10668,14 @@ namespace WIS.UI
                     return;
                 }
 
-                ProcessStartInfo psi;
-                if (isNativeAuditor)
+                Dispatcher.BeginInvoke(new Action(delegate
                 {
-                    Dispatcher.BeginInvoke(new Action(delegate
-                    {
-                        ViewModel.AddLog("INFO", "Autopilot", "Pokrenut nativni forenzički auditor (WIS-AutopilotAuditor.exe)...");
-                    }));
-                    psi = new ProcessStartInfo
-                    {
-                        FileName = toolPath,
-                        Arguments = "--json --silent",
-                        UseShellExecute = false,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true,
-                        CreateNoWindow = true,
-                        WindowStyle = ProcessWindowStyle.Hidden,
-                        StandardOutputEncoding = Encoding.UTF8
-                    };
-                }
-                else
-                {
-                    Dispatcher.BeginInvoke(new Action(delegate
-                    {
-                        ViewModel.AddLog("INFO", "Autopilot", "Pokrenuta skripta za forenziku Autopilota (Provera_autopilota.ps1)...");
-                    }));
-                    psi = new ProcessStartInfo
-                    {
-                        FileName = "powershell.exe",
-                        Arguments = string.Format("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{0}\" -JsonOutput", toolPath),
-                        UseShellExecute = false,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true,
-                        CreateNoWindow = true,
-                        WindowStyle = ProcessWindowStyle.Hidden,
-                        StandardOutputEncoding = Encoding.UTF8
-                    };
-                }
+                    ViewModel.AddLog("INFO", "Autopilot", isNativeAuditor
+                        ? "Pokrenut nativni forenzički auditor (WIS-AutopilotAuditor.exe)..."
+                        : "Pokrenuta skripta za forenziku Autopilota (Provera_autopilota.ps1)...");
+                }));
 
-                StringBuilder stdoutBuilder = new StringBuilder();
-                object syncLock = new object();
-                using (Process proc = Process.Start(psi))
-                {
-                    proc.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
-                    {
-                        if (e.Data == null) return;
-                        lock (syncLock)
-                        {
-                            stdoutBuilder.AppendLine(e.Data);
-                        }
-                    };
-                    proc.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) { };
-                    proc.BeginOutputReadLine();
-                    proc.BeginErrorReadLine();
-                    if (!proc.WaitForExit(60000))
-                    {
-                        try { proc.Kill(); } catch { }
-                    }
-                    else
-                    {
-                        proc.WaitForExit();
-                    }
-                }
-
-                string fullOutput;
-                lock (syncLock)
-                {
-                    fullOutput = stdoutBuilder.ToString();
-                }
-
-                string jsonResult = null;
-                if (!string.IsNullOrEmpty(fullOutput))
-                {
-                    int firstBrace = fullOutput.IndexOf('{');
-                    int lastBrace = fullOutput.LastIndexOf('}');
-                    if (firstBrace >= 0 && lastBrace > firstBrace)
-                    {
-                        jsonResult = fullOutput.Substring(firstBrace, lastBrace - firstBrace + 1).Trim();
-                    }
-                }
+                string jsonResult = RunAutopilotAuditorOnce(toolPath, isNativeAuditor);
 
                 if (string.IsNullOrEmpty(jsonResult))
                 {
@@ -10603,6 +10705,40 @@ namespace WIS.UI
                         ViewModel.AddLog("ERROR", "Autopilot", LocalizationService.Instance.GetString("ApLogInvalidJson", "Neispravan JSON format skripte."));
                     }));
                     return;
+                }
+
+                // IMP-133: Do 2 automatska retry-a (5s, 10s) kada postoji mreža a ZTD nije vratio odgovor (UNVERIFIED_NO_ZTD_RESPONSE)
+                int[] ztdRetryDelaysMs = new int[] { 5000, 10000 };
+                for (int rIdx = 0; rIdx < ztdRetryDelaysMs.Length; rIdx++)
+                {
+                    if (IsAutopilotNodeConfirmed(root) || !IsZtdUnverifiedNoResponse(root))
+                    {
+                        break;
+                    }
+                    if (!HasActiveNetworkForAutopilotRetry())
+                    {
+                        break;
+                    }
+
+                    int delayMs = ztdRetryDelaysMs[rIdx];
+                    int attemptNo = rIdx + 1;
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        ViewModel.AddLog("INFO", "Autopilot", string.Format(
+                            "IMP-133: ZTD nije vratio odgovor (UNVERIFIED_NO_ZTD_RESPONSE) uz aktivnu mrežu — automatski retry {0}/2 za {1}s...",
+                            attemptNo, delayMs / 1000));
+                    }));
+                    Thread.Sleep(delayMs);
+
+                    string retryJson = RunAutopilotAuditorOnce(toolPath, isNativeAuditor);
+                    if (!string.IsNullOrEmpty(retryJson))
+                    {
+                        JsonNode retryRoot = JsonHelper.Parse(retryJson);
+                        if (retryRoot != null && !retryRoot.IsNull)
+                        {
+                            root = retryRoot;
+                        }
+                    }
                 }
 
                 string newMatrix = root["matrix_code"].AsString(root["status"].AsString(root["MatrixCode"].AsString("")));
