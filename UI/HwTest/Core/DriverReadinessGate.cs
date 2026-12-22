@@ -46,7 +46,9 @@ namespace WIS.HwTest.Core
             {
                 string idUp = deviceId.Trim().ToUpperInvariant();
                 if (idUp.StartsWith("ROOT\\", StringComparison.Ordinal) ||
-                    idUp.StartsWith("SWD\\", StringComparison.Ordinal))
+                    idUp.StartsWith("SWD\\", StringComparison.Ordinal) ||
+                    idUp.StartsWith("UEFI\\", StringComparison.Ordinal) ||
+                    idUp.StartsWith("SWC\\", StringComparison.Ordinal))
                 {
                     return true;
                 }
@@ -56,12 +58,75 @@ namespace WIS.HwTest.Core
                 string cls = pnpClass.Trim();
                 if (cls.Equals("Printer", StringComparison.OrdinalIgnoreCase) ||
                     cls.Equals("PrintQueue", StringComparison.OrdinalIgnoreCase) ||
-                    cls.Equals("SoftwareDevice", StringComparison.OrdinalIgnoreCase))
+                    cls.Equals("SoftwareDevice", StringComparison.OrdinalIgnoreCase) ||
+                    cls.Equals("Firmware", StringComparison.OrdinalIgnoreCase) ||
+                    cls.Equals("SoftwareComponent", StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }
             }
             return false;
+        }
+
+        /// <summary>
+        /// IMP-127: Identifikuje neesencijalne prateće HID/HSA komponente (npr. HID Class Settings Driver, HSA Device)
+        /// koje ne smeju blokirati PreAutoDriverGate kada su primarni HIDClass/Mouse čvorovi čisti (Err == 0).
+        /// </summary>
+        public static bool IsNonEssentialCompanionDevice(string name, string deviceId, string pnpClass)
+        {
+            string nameUp = (name ?? string.Empty).Trim().ToUpperInvariant();
+            string idUp = (deviceId ?? string.Empty).Trim().ToUpperInvariant();
+            string clsUp = (pnpClass ?? string.Empty).Trim().ToUpperInvariant();
+
+            if (nameUp.IndexOf("HID CLASS SETTINGS DRIVER", StringComparison.Ordinal) >= 0 ||
+                nameUp.IndexOf("HSA DEVICE", StringComparison.Ordinal) >= 0 ||
+                nameUp.IndexOf("SYNAPTICS HSA", StringComparison.Ordinal) >= 0 ||
+                nameUp.IndexOf("ELAN HSA", StringComparison.Ordinal) >= 0)
+            {
+                return true;
+            }
+
+            if (idUp.StartsWith("SWC\\", StringComparison.Ordinal) ||
+                clsUp.Equals("SOFTWARECOMPONENT", StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            if ((idUp.IndexOf("HSA_DEVICE", StringComparison.Ordinal) >= 0 ||
+                 idUp.IndexOf("HIDSETTINGS", StringComparison.Ordinal) >= 0) &&
+                (clsUp.Equals("HIDCLASS", StringComparison.Ordinal) ||
+                 clsUp.Equals("MOUSE", StringComparison.Ordinal) ||
+                 clsUp.Equals("SYSTEM", StringComparison.Ordinal) ||
+                 string.IsNullOrEmpty(clsUp)))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// IMP-127b: Čita brojač driver_gate_reboots iz C:\setup\deploy-state.json.
+        /// </summary>
+        public static int ReadDriverGateRebootCount()
+        {
+            try
+            {
+                if (!File.Exists(DeployStatePath)) return 0;
+                string json = File.ReadAllText(DeployStatePath);
+                if (string.IsNullOrEmpty(json)) return 0;
+                Match m = Regex.Match(json, "\"driver_gate_reboots\"\\s*:\\s*(\\d+)", RegexOptions.IgnoreCase);
+                if (m.Success)
+                {
+                    int val;
+                    if (int.TryParse(m.Groups[1].Value, out val))
+                    {
+                        return val;
+                    }
+                }
+            }
+            catch { }
+            return 0;
         }
 
         public static bool IsAllowedErrorCode(uint errCode)
@@ -128,9 +193,9 @@ namespace WIS.HwTest.Core
             return false;
         }
 
-        private static EnumerationOptions CreateWmiOptions(int timeoutMs)
+        private static System.Management.EnumerationOptions CreateWmiOptions(int timeoutMs)
         {
-            return new EnumerationOptions
+            return new System.Management.EnumerationOptions
             {
                 Timeout = TimeSpan.FromMilliseconds(timeoutMs),
                 ReturnImmediately = true,
@@ -261,6 +326,10 @@ namespace WIS.HwTest.Core
             {
                 try
                 {
+                    bool hasPrimaryHidOrMouseError = false;
+                    bool hasCleanPrimaryHidOrMouse = false;
+                    List<object[]> rawProblemRows = new List<object[]>();
+
                     using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(
                         new ManagementScope(@"root\CIMV2"),
                         new SelectQuery("SELECT Name, Description, DeviceID, PNPClass, HardwareID, ConfigManagerErrorCode FROM Win32_PnPEntity WHERE ConfigManagerErrorCode <> 0"),
@@ -289,11 +358,6 @@ namespace WIS.HwTest.Core
 
                                 if (IsIgnoredPnpDevice(devId, pnpClass, hasHwId)) continue;
 
-                                if (errCode == 14u)
-                                {
-                                    state.HasCode14PendingReboot = true;
-                                }
-
                                 string devName = mo["Name"] != null ? mo["Name"].ToString().Trim() : "";
                                 if (string.IsNullOrEmpty(devName))
                                 {
@@ -304,12 +368,72 @@ namespace WIS.HwTest.Core
                                     devName = !string.IsNullOrEmpty(devId) ? devId : "PnP Device";
                                 }
 
-                                string entry = string.Format("{0} (Code {1})", devName, errCode);
-                                if (seenEntries.Add(devId + "|" + errCode))
+                                bool isCompanion = IsNonEssentialCompanionDevice(devName, devId, pnpClass);
+                                bool isHidOrMouse = pnpClass.Equals("HIDClass", StringComparison.OrdinalIgnoreCase) ||
+                                                    pnpClass.Equals("Mouse", StringComparison.OrdinalIgnoreCase);
+                                if (isHidOrMouse && !isCompanion)
                                 {
-                                    state.ProblemDevices.Add(entry);
+                                    hasPrimaryHidOrMouseError = true;
+                                }
+
+                                rawProblemRows.Add(new object[] { devName, devId, pnpClass, errCode, isCompanion });
+                            }
+                        }
+                    }
+
+                    bool hasAnyCompanionCandidate = false;
+                    for (int r = 0; r < rawProblemRows.Count; r++)
+                    {
+                        if ((bool)rawProblemRows[r][4])
+                        {
+                            hasAnyCompanionCandidate = true;
+                            break;
+                        }
+                    }
+
+                    if (hasAnyCompanionCandidate && !hasPrimaryHidOrMouseError)
+                    {
+                        try
+                        {
+                            using (ManagementObjectSearcher hidSearcher = new ManagementObjectSearcher(
+                                new ManagementScope(@"root\CIMV2"),
+                                new SelectQuery("SELECT DeviceID FROM Win32_PnPEntity WHERE (PNPClass = 'HIDClass' OR PNPClass = 'Mouse') AND ConfigManagerErrorCode = 0"),
+                                CreateWmiOptions(1500)))
+                            {
+                                using (ManagementObjectCollection hidRes = hidSearcher.Get())
+                                {
+                                    foreach (ManagementObject hmo in hidRes)
+                                    {
+                                        hasCleanPrimaryHidOrMouse = true;
+                                        break;
+                                    }
                                 }
                             }
+                        }
+                        catch { }
+                    }
+
+                    for (int r = 0; r < rawProblemRows.Count; r++)
+                    {
+                        string devName = (string)rawProblemRows[r][0];
+                        string devId = (string)rawProblemRows[r][1];
+                        uint errCode = (uint)rawProblemRows[r][3];
+                        bool isCompanion = (bool)rawProblemRows[r][4];
+
+                        if (isCompanion && !hasPrimaryHidOrMouseError && hasCleanPrimaryHidOrMouse)
+                        {
+                            continue;
+                        }
+
+                        if (errCode == 14u)
+                        {
+                            state.HasCode14PendingReboot = true;
+                        }
+
+                        string entry = string.Format("{0} (Code {1})", devName, errCode);
+                        if (seenEntries.Add(devId + "|" + errCode))
+                        {
+                            state.ProblemDevices.Add(entry);
                         }
                     }
                 }
@@ -363,9 +487,11 @@ namespace WIS.HwTest.Core
             }
 
             state.IsUnlocked = false;
+            int gateReboots = ReadDriverGateRebootCount();
             if (state.HasCode14PendingReboot)
             {
-                state.CanEmergencyUnlock = false;
+                // IMP-127b: Kada je driver_gate_reboots >= 2 i instalacija drajvera NIJE aktivna, CanEmergencyUnlock MORA biti true
+                state.CanEmergencyUnlock = (!state.IsDriverInstallActive && gateReboots >= 2);
                 state.ReasonTitle = HwTestLocalization.Pick(
                     "Potreban restart sistema radi učitavanja drajvera (Code 14)",
                     "需要重启系统以加载驱动程序 (Code 14)");
@@ -376,7 +502,7 @@ namespace WIS.HwTest.Core
             }
             else
             {
-                state.CanEmergencyUnlock = true;
+                state.CanEmergencyUnlock = !state.IsDriverInstallActive;
                 state.ReasonTitle = HwTestLocalization.Pick(
                     "Svi drajveri nisu instalirani (Device Manager ima greške)",
                     "并非所有驱动程序都已安装 (设备管理器存在错误)");

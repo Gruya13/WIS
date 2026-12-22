@@ -82,6 +82,10 @@ namespace WIS.HwTest.Tests
         private bool _backlightNoHardwareSelected = false;
         private string _backlightReason = "";
         private bool _isClosingOrDone = false;
+        private bool _initialWifiRadioQueried = false;
+        private bool _initialWifiHwRadioOff = false;
+        private bool _initialWifiSwRadioOff = false;
+        private bool _wifiRadioRestoreChecked = false;
 
         public TestItemResult Result { get; private set; }
 
@@ -127,6 +131,13 @@ namespace WIS.HwTest.Tests
 
             // Pokretanje faze mirovanja (5 sekundi)
             StartRestPhase();
+
+            // IMP-124: Zapamti početno stanje Wi-Fi radija pre testa tastature (zaštita od slučajnog Airplane Mode tastera)
+            try
+            {
+                NativeMethods.QueryWifiRadioState(out _initialWifiRadioQueried, out _initialWifiHwRadioOff, out _initialWifiSwRadioOff);
+            }
+            catch { }
 
             // Postavljanje LL Keyboard kuke
             InstallHook();
@@ -3175,6 +3186,36 @@ namespace WIS.HwTest.Tests
             }
         }
 
+        /// <summary>
+        /// IMP-124: Pri zatvaranju testa tastature proverava da li je Wi-Fi radio ugašen (Airplane Mode) u odnosu na stanje pre testa
+        /// i ponovo ga uključuje preko WlanSetInterface.
+        /// </summary>
+        private void RestoreWifiRadioIfDisabledDuringTest()
+        {
+            if (_wifiRadioRestoreChecked) return;
+            _wifiRadioRestoreChecked = true;
+            try
+            {
+                if (!_initialWifiRadioQueried || _initialWifiHwRadioOff || _initialWifiSwRadioOff)
+                {
+                    return;
+                }
+
+                bool nowQueried;
+                bool nowHwOff;
+                bool nowSwOff;
+                if (NativeMethods.QueryWifiRadioState(out nowQueried, out nowHwOff, out nowSwOff) &&
+                    nowQueried && nowSwOff)
+                {
+                    bool restored = NativeMethods.EnableWifiSoftwareRadio();
+                    HwTestLogger.Info("KEYBOARD_TEST", string.Format(
+                        "IMP-124: Detektovan ugašen Wi-Fi radio (Airplane Mode) po završetku testa tastature — WlanSetInterface restore={0}.",
+                        restored));
+                }
+            }
+            catch { }
+        }
+
         protected override void OnClosed(EventArgs e)
         {
             _isClosingOrDone = true;
@@ -3186,6 +3227,7 @@ namespace WIS.HwTest.Tests
             StopOptionalGraceTimer();
             StopBacklightPhase(true);
             UninstallHook();
+            RestoreWifiRadioIfDisabledDuringTest();
             base.OnClosed(e);
         }
 

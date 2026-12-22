@@ -1636,21 +1636,44 @@ namespace WIS.HwTest.Core
                 NativeMethods.WlanBssScanSummary bss = null;
                 if (!hwRadioOff && !swRadioOff)
                 {
-                    NativeMethods.TriggerActiveWlanScan();
-                    Thread.Sleep(1600);
-                    bss = NativeMethods.GetWlanBssScanSummary(serviceSsid);
-
-                    if (bss != null && bss.BssidCount == 0 && !bss.AccessDenied && NativeMethods.TriggerActiveWlanScan())
+                    // IMP-132 (Win 11 24H2): Ako je Location policy isključen pre WlanGetNetworkBssList,
+                    // privremeno omogući HKLM ConsentStore\location -> Allow i bezbedno vrati u finally bloku.
+                    NativeMethods.LocationConsentBackup locConsentBackup = null;
+                    try
                     {
+                        if (locationPolicyDisabled)
+                        {
+                            locConsentBackup = NativeMethods.TryTemporarilyAllowLocationConsent();
+                            if (locConsentBackup != null && locConsentBackup.Applied)
+                            {
+                                HwTestLogger.Info("WIFI_SCAN", "IMP-132: Privremeno postavljen HKLM ConsentStore\\location = Allow za pasivno Wi-Fi RF skeniranje.");
+                            }
+                        }
+
+                        NativeMethods.TriggerActiveWlanScan();
                         Thread.Sleep(1600);
                         bss = NativeMethods.GetWlanBssScanSummary(serviceSsid);
+
+                        if (bss != null && bss.BssidCount == 0 && !bss.AccessDenied && NativeMethods.TriggerActiveWlanScan())
+                        {
+                            Thread.Sleep(1600);
+                            bss = NativeMethods.GetWlanBssScanSummary(serviceSsid);
+                        }
+                    }
+                    finally
+                    {
+                        NativeMethods.RestoreLocationConsent(locConsentBackup);
                     }
 
                     if (bss != null)
                     {
                         wlanAccessDenied = bss.AccessDenied;
                         wlanLastError = bss.LastError;
-                        if (bss.AccessDenied && !locationPolicyDisabled)
+                        if (bss.BssidCount > 0 && !bss.AccessDenied)
+                        {
+                            locationPolicyDisabled = false;
+                        }
+                        else if (bss.AccessDenied && !locationPolicyDisabled)
                         {
                             locationPolicyDisabled = NativeMethods.IsLocationPolicyDisabled() || (bss.LastError == 5u);
                         }
@@ -2812,11 +2835,27 @@ namespace WIS.HwTest.Core
             long totalIterations = 0;
 
             ThermalSensorEngine eng = EnsureSensorsAndUpdate();
+            float idleTemp = 0f;
+            string idleSensorSrc = "NONE";
             if (eng != null)
             {
                 try { eng.ResetCoreClockExtremes(); }
                 catch { }
+                try
+                {
+                    idleTemp = eng.CpuTemperature;
+                    idleSensorSrc = eng.SensorSource ?? "NONE";
+                }
+                catch { }
             }
+
+            // IMP-121: Idle WMI_ACPI >= 95°C static guard (zaglavljena ACPI termalna zona koja već u mirovanju prijavljuje >= 95°C)
+            bool idleStaticAcpiHigh = (
+                string.Equals(idleSensorSrc, "WMI_ACPI", StringComparison.OrdinalIgnoreCase) &&
+                idleTemp >= 95.0f
+            );
+            // IMP-121 (prošireno na SVE CPU familije): 8s PL2 grace period za WMI_ACPI kada nema throttling-a
+            const double pl2GraceSeconds = 8.0;
 
             Thread[] workers = new Thread[threadCount];
             for (int t = 0; t < threadCount; t++)
@@ -2857,6 +2896,9 @@ namespace WIS.HwTest.Core
             float peakTemp = 0f;
             float minTemp = 0f;
             int tempSamples = 0;
+            float postGracePeakTemp = 0f;
+            int postGraceTempSamples = 0;
+            bool pl2GraceSuppressedAbort = false;
             float avgClock = 0f;
             int clockSamples = 0;
             float maxThrottle = 0f;
@@ -2879,6 +2921,7 @@ namespace WIS.HwTest.Core
                 float curTemp = 0f;
                 float curClock = 0f;
                 float curThrottle = 0f;
+                string curSensorSrc = idleSensorSrc;
 
                 if (eng != null)
                 {
@@ -2895,6 +2938,7 @@ namespace WIS.HwTest.Core
                     {
                         curTemp = eng.CpuTemperature;
                         curThrottle = eng.ThrottlingPercentage;
+                        curSensorSrc = eng.SensorSource ?? "NONE";
                         if (eng.FanRpm > maxFanRpm) maxFanRpm = eng.FanRpm;
 
                         List<CoreClockSensorInfo> clocks = eng.GetCoreClocksSnapshot();
@@ -2916,11 +2960,17 @@ namespace WIS.HwTest.Core
                     catch { }
                 }
 
+                double elapsedSec = loopSw.Elapsed.TotalSeconds;
                 if (curTemp > 0f)
                 {
                     if (curTemp > peakTemp) peakTemp = curTemp;
                     if (minTemp <= 0f || curTemp < minTemp) minTemp = curTemp;
                     tempSamples++;
+                    if (elapsedSec >= pl2GraceSeconds)
+                    {
+                        if (curTemp > postGracePeakTemp) postGracePeakTemp = curTemp;
+                        postGraceTempSamples++;
+                    }
                 }
                 if (curThrottle > maxThrottle) maxThrottle = curThrottle;
                 if (curClock > 0)
@@ -2929,18 +2979,44 @@ namespace WIS.HwTest.Core
                     clockSamples++;
                 }
 
-                if (curTemp >= 97.0f)
+                bool curThrottlingDetected = (curThrottle > 0f) ||
+                    (baseClockMhz > 500 && curClock > 100f && curClock < (baseClockMhz * 0.65f));
+                bool isWmiAcpiNow = string.Equals(curSensorSrc, "WMI_ACPI", StringComparison.OrdinalIgnoreCase);
+                bool inWmiAcpiPl2Grace = isWmiAcpiNow && !curThrottlingDetected && (elapsedSec < pl2GraceSeconds);
+
+                if (idleStaticAcpiHigh && isWmiAcpiNow)
                 {
-                    thermalAbort = true;
-                    break;
+                    // Statična ACPI zona >= 95°C već u idle — ne prekidaj lažnim thermal abort-om
+                    consecutiveOverheat = 0;
                 }
-                if (curTemp >= 95.0f)
+                else if (curTemp >= 97.0f)
                 {
-                    consecutiveOverheat++;
-                    if (consecutiveOverheat >= 2)
+                    if (inWmiAcpiPl2Grace)
+                    {
+                        pl2GraceSuppressedAbort = true;
+                        consecutiveOverheat = 0;
+                    }
+                    else
                     {
                         thermalAbort = true;
                         break;
+                    }
+                }
+                else if (curTemp >= 95.0f)
+                {
+                    if (inWmiAcpiPl2Grace)
+                    {
+                        pl2GraceSuppressedAbort = true;
+                        consecutiveOverheat = 0;
+                    }
+                    else
+                    {
+                        consecutiveOverheat++;
+                        if (consecutiveOverheat >= 2)
+                        {
+                            thermalAbort = true;
+                            break;
+                        }
                     }
                 }
                 else
@@ -2976,17 +3052,35 @@ namespace WIS.HwTest.Core
 
             float meanClockMhz = clockSamples > 0 ? (avgClock / clockSamples) : 0f;
             string rawSensorSrc = eng != null ? eng.SensorSource : "NONE";
-            bool staticAcpiZone = (
-                string.Equals(rawSensorSrc, "WMI_ACPI", StringComparison.OrdinalIgnoreCase) &&
+            bool isWmiAcpiSource = string.Equals(rawSensorSrc, "WMI_ACPI", StringComparison.OrdinalIgnoreCase);
+            bool throttlingDetectedFinal = (maxThrottle > 0f) ||
+                (baseClockMhz > 500 && meanClockMhz > 100f && meanClockMhz < (baseClockMhz * 0.65f));
+            bool staticAcpiLow = (
+                isWmiAcpiSource &&
                 tempSamples >= 4 &&
                 peakTemp > 0f &&
                 peakTemp <= 32.0f &&
                 (peakTemp - minTemp) < 0.5f
             );
-            float rawAcpiTemp = peakTemp;
+            bool staticAcpiHigh = (
+                isWmiAcpiSource &&
+                (idleStaticAcpiHigh ||
+                 (tempSamples >= 4 && peakTemp >= 95.0f && (peakTemp - minTemp) < 0.5f && !throttlingDetectedFinal))
+            );
+            bool staticAcpiZone = staticAcpiLow || staticAcpiHigh;
+            float rawAcpiTemp = peakTemp > 0f ? peakTemp : idleTemp;
             if (staticAcpiZone)
             {
                 peakTemp = 0f;
+                postGracePeakTemp = 0f;
+                thermalAbort = false;
+            }
+
+            float pl2BurstPeakTemp = peakTemp;
+            if (!staticAcpiZone && isWmiAcpiSource && !throttlingDetectedFinal && pl2GraceSuppressedAbort && postGraceTempSamples > 0)
+            {
+                // IMP-121: Prolazni PL2 skok tokom prvih 8s bez throttling-a ne obara test ako se temperatura smirila posle 8s
+                peakTemp = postGracePeakTemp;
             }
 
             res.Details["cpu_name"] = cpuName;
@@ -2998,6 +3092,13 @@ namespace WIS.HwTest.Core
             res.Details["avg_clock_mhz"] = Math.Round(meanClockMhz, 0);
             res.Details["peak_temp_c"] = Math.Round(peakTemp, 1);
             res.Details["max_throttle_pct"] = Math.Round(maxThrottle, 1);
+            res.Details["throttling_detected"] = throttlingDetectedFinal;
+            res.Details["pl2_grace_sec"] = pl2GraceSeconds;
+            if (pl2GraceSuppressedAbort)
+            {
+                res.Details["pl2_grace_applied"] = true;
+                res.Details["pl2_burst_peak_temp_c"] = Math.Round(pl2BurstPeakTemp, 1);
+            }
             res.Details["max_fan_rpm"] = maxFanRpm;
             res.Details["worker_errors"] = workerCrashCount;
             res.Details["iterations"] = totalIterations;

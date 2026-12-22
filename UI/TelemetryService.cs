@@ -1374,6 +1374,9 @@ namespace WIS.UI
                             payload["autopilot"] = BuildAutopilotPayload();
                         }
                         ApplyHotfixMetadata(payload);
+                        NormalizeFinalizedLicenseAppStatus(payload, true);
+                        SanitizePayloadNetworkIp(payload);
+                        CanonicalizeReportPayloadTextFields(payload);
                     }
 
                     string jsonBody = JsonHelper.Serialize(payload);
@@ -1783,6 +1786,111 @@ namespace WIS.UI
                         }
                     }
                 }
+
+                // IMP-120: Ako je License status ostao RUNNING u kartonu a licenca je već razrešena, zatvori ga u OK/WARN
+                NormalizeFinalizedLicenseAppStatus(payload, false);
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// IMP-120: Osigurava da License status ne ostane zaglavljen na RUNNING u P4/P5/P6 kartonu ili heartbeat-u.
+        /// </summary>
+        private static void NormalizeFinalizedLicenseAppStatus(IDictionary<string, object> payload, bool forceResolveIfRunning)
+        {
+            if (payload == null) return;
+            try
+            {
+                bool hasWinAct = false;
+                bool winAct = false;
+                bool offInst = false;
+                bool offAct = false;
+
+                object winObj;
+                if (payload.TryGetValue("windows_activated", out winObj) && winObj is bool)
+                {
+                    hasWinAct = true;
+                    winAct = (bool)winObj;
+                }
+                object offInstObj;
+                if (payload.TryGetValue("office_installed", out offInstObj) && offInstObj is bool)
+                {
+                    offInst = (bool)offInstObj;
+                }
+                object offActObj;
+                if (payload.TryGetValue("office_activated", out offActObj) && offActObj is bool)
+                {
+                    offAct = (bool)offActObj;
+                }
+
+                if (!hasWinAct && payload.ContainsKey("licenses") && payload["licenses"] is System.Collections.IDictionary)
+                {
+                    var licDict = (System.Collections.IDictionary)payload["licenses"];
+                    if (licDict.Contains("windows_activated") && licDict["windows_activated"] is bool)
+                    {
+                        hasWinAct = true;
+                        winAct = (bool)licDict["windows_activated"];
+                    }
+                    else if (licDict.Contains("windows") && licDict["windows"] is bool)
+                    {
+                        hasWinAct = true;
+                        winAct = (bool)licDict["windows"];
+                    }
+                    if (licDict.Contains("office_installed") && licDict["office_installed"] is bool)
+                    {
+                        offInst = (bool)licDict["office_installed"];
+                    }
+                    if (licDict.Contains("office_activated") && licDict["office_activated"] is bool)
+                    {
+                        offAct = (bool)licDict["office_activated"];
+                    }
+                    else if (licDict.Contains("office") && licDict["office"] is bool)
+                    {
+                        offAct = (bool)licDict["office"];
+                    }
+                }
+
+                if (!hasWinAct && !forceResolveIfRunning) return;
+
+                string resolvedLicStatus = hasWinAct
+                    ? ((winAct && (!offInst || offAct)) ? "OK" : "WARN")
+                    : "WARN";
+
+                object appsObj;
+                if (payload.TryGetValue("apps", out appsObj) && appsObj != null)
+                {
+                    var appsStrDict = appsObj as Dictionary<string, string>;
+                    if (appsStrDict != null)
+                    {
+                        string curLic;
+                        if (appsStrDict.TryGetValue("License", out curLic) &&
+                            string.Equals((curLic ?? "").Trim(), "RUNNING", StringComparison.OrdinalIgnoreCase))
+                        {
+                            appsStrDict["License"] = resolvedLicStatus;
+                        }
+                    }
+                    else if (appsObj is System.Collections.IDictionary)
+                    {
+                        var appsMap = (System.Collections.IDictionary)appsObj;
+                        if (!appsMap.IsReadOnly && appsMap.Contains("License"))
+                        {
+                            object licVal = appsMap["License"];
+                            if (licVal is string && string.Equals(((string)licVal).Trim(), "RUNNING", StringComparison.OrdinalIgnoreCase))
+                            {
+                                appsMap["License"] = resolvedLicStatus;
+                            }
+                            else if (licVal is System.Collections.IDictionary)
+                            {
+                                var licSub = (System.Collections.IDictionary)licVal;
+                                if (!licSub.IsReadOnly && licSub.Contains("status") && licSub["status"] is string &&
+                                    string.Equals(((string)licSub["status"]).Trim(), "RUNNING", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    licSub["status"] = resolvedLicStatus;
+                                }
+                            }
+                        }
+                    }
+                }
             }
             catch { }
         }
@@ -1910,7 +2018,7 @@ namespace WIS.UI
             bool wmiHadChassisData = false;
             try
             {
-                EnumerationOptions opts = new EnumerationOptions
+                System.Management.EnumerationOptions opts = new System.Management.EnumerationOptions
                 {
                     Timeout = TimeSpan.FromMilliseconds(1500),
                     ReturnImmediately = true,
@@ -2116,17 +2224,314 @@ namespace WIS.UI
             }
         }
 
+        /// <summary>
+        /// IMP-123: Filtrira loopback/nevalidne IP adrese (127.0.0.1, ::1, 0.0.0.0) u telemetriji i kartonu.
+        /// </summary>
+        public static string SanitizeTelemetryIpAddress(string rawIp)
+        {
+            if (string.IsNullOrWhiteSpace(rawIp)) return "";
+            string trimmed = rawIp.Trim();
+            if (trimmed.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.StartsWith("127.", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Equals("::1", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Equals("0.0.0.0", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+            {
+                return "";
+            }
+            return trimmed;
+        }
+
+        private static void SanitizePayloadNetworkIp(IDictionary<string, object> payload)
+        {
+            if (payload == null) return;
+            try
+            {
+                object topIp;
+                if (payload.TryGetValue("ip", out topIp) && topIp is string)
+                {
+                    payload["ip"] = SanitizeTelemetryIpAddress((string)topIp);
+                }
+                object netObj;
+                if (payload.TryGetValue("network", out netObj) && netObj is System.Collections.IDictionary)
+                {
+                    var netDict = (System.Collections.IDictionary)netObj;
+                    if (!netDict.IsReadOnly && netDict.Contains("ip") && netDict["ip"] is string)
+                    {
+                        netDict["ip"] = SanitizeTelemetryIpAddress((string)netDict["ip"]);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static readonly Regex TelemetryCjkRegex = new Regex(
+            @"[\u3400-\u4DBF\u4E00-\u9FFF\u3000-\u303F\uFF00-\uFFEF]",
+            RegexOptions.Compiled);
+
+        private static bool ReadBoolPropertySafe(object target, string propertyName)
+        {
+            if (target == null || string.IsNullOrEmpty(propertyName)) return false;
+            try
+            {
+                System.Reflection.PropertyInfo prop = target.GetType().GetProperty(propertyName);
+                if (prop != null && prop.CanRead)
+                {
+                    object val = prop.GetValue(target, null);
+                    if (val is bool) return (bool)val;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        /// <summary>
+        /// IMP-128: Kanonizuje stringove za JSON karton u SR/EN bez CJK karaktera.
+        /// Koristi WIS.HwTest.Core.HwTestLocalization.ToCanonicalSerbian kada je dostupan u AppDomain-u, uz ugrađeni CJK guard.
+        /// </summary>
+        public static string CanonicalizeTelemetryText(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return raw;
+            if (!TelemetryCjkRegex.IsMatch(raw)) return raw;
+
+            try
+            {
+                Type locType = Type.GetType("WIS.HwTest.Core.HwTestLocalization");
+                if (locType != null)
+                {
+                    System.Reflection.MethodInfo mi = locType.GetMethod("ToCanonicalSerbian", new Type[] { typeof(string) });
+                    if (mi != null)
+                    {
+                        object converted = mi.Invoke(null, new object[] { raw });
+                        if (converted is string)
+                        {
+                            string convStr = (string)converted;
+                            if (!TelemetryCjkRegex.IsMatch(convStr))
+                            {
+                                return convStr;
+                            }
+                            raw = convStr;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            string cleaned = TelemetryCjkRegex.Replace(raw, " ");
+            cleaned = Regex.Replace(cleaned, @"\s+", " ").Trim();
+            return cleaned;
+        }
+
+        /// <summary>
+        /// IMP-128: Rekurzivno kanonizuje tekstualna polja (reason, autopilot_tenant, summary, metric_summary, thermal_note) u JSON kartonu.
+        /// </summary>
+        public static void CanonicalizeReportPayloadTextFields(IDictionary<string, object> payload)
+        {
+            if (payload == null) return;
+            try
+            {
+                string[] directKeys = new string[]
+                {
+                    "reason", "autopilot_tenant", "tenant_domain", "summary", "metric_summary",
+                    "thermal_note", "driver_gate_emergency_override_reason", "live_status"
+                };
+                for (int i = 0; i < directKeys.Length; i++)
+                {
+                    string k = directKeys[i];
+                    object v;
+                    if (payload.TryGetValue(k, out v) && v is string)
+                    {
+                        payload[k] = CanonicalizeTelemetryText((string)v);
+                    }
+                }
+
+                object apObj;
+                if (payload.TryGetValue("autopilot", out apObj) && apObj is IDictionary<string, object>)
+                {
+                    var apDict = (IDictionary<string, object>)apObj;
+                    if (apDict.ContainsKey("tenant_domain") && apDict["tenant_domain"] is string)
+                    {
+                        apDict["tenant_domain"] = CleanAutopilotField((string)apDict["tenant_domain"]);
+                    }
+                    if (apDict.ContainsKey("autopilot_tenant") && apDict["autopilot_tenant"] is string)
+                    {
+                        apDict["autopilot_tenant"] = CleanAutopilotField((string)apDict["autopilot_tenant"]);
+                    }
+                }
+
+                object hwTestObj;
+                if (payload.TryGetValue("hwtest", out hwTestObj) && hwTestObj is IDictionary<string, object>)
+                {
+                    var hwTestDict = (IDictionary<string, object>)hwTestObj;
+                    CanonicalizeReportPayloadTextFields(hwTestDict);
+
+                    object sumObj;
+                    if (hwTestDict.TryGetValue("summary", out sumObj) && sumObj is IDictionary<string, object>)
+                    {
+                        CanonicalizeReportPayloadTextFields((IDictionary<string, object>)sumObj);
+                    }
+                    object p5Obj;
+                    if (hwTestDict.TryGetValue("phase5_metrics", out p5Obj) && p5Obj is IDictionary<string, object>)
+                    {
+                        CanonicalizeReportPayloadTextFields((IDictionary<string, object>)p5Obj);
+                    }
+                    object testsObj;
+                    if (hwTestDict.TryGetValue("tests", out testsObj) && testsObj is System.Collections.IEnumerable)
+                    {
+                        foreach (object item in (System.Collections.IEnumerable)testsObj)
+                        {
+                            var td = item as IDictionary<string, object>;
+                            if (td != null)
+                            {
+                                CanonicalizeReportPayloadTextFields(td);
+                                if (td.ContainsKey("title") && td["title"] is string)
+                                {
+                                    td["title"] = CanonicalizeTelemetryText((string)td["title"]);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static bool ReadPayloadBool(IDictionary<string, object> dict, string key)
+        {
+            if (dict == null || string.IsNullOrEmpty(key)) return false;
+            object val;
+            if (!dict.TryGetValue(key, out val) || val == null) return false;
+            if (val is bool) return (bool)val;
+            string s = Convert.ToString(val).Trim().ToLowerInvariant();
+            return s == "true" || s == "1";
+        }
+
+        private static int ReadPayloadInt(IDictionary<string, object> dict, string key)
+        {
+            if (dict == null || string.IsNullOrEmpty(key)) return 0;
+            object val;
+            if (!dict.TryGetValue(key, out val) || val == null) return 0;
+            int n;
+            return int.TryParse(Convert.ToString(val), out n) ? n : 0;
+        }
+
+        private static string ReadPayloadString(IDictionary<string, object> dict, string key)
+        {
+            if (dict == null || string.IsNullOrEmpty(key)) return "";
+            object val;
+            if (!dict.TryGetValue(key, out val) || val == null) return "";
+            return Convert.ToString(val).Trim();
+        }
+
+        /// <summary>
+        /// IMP-115: Izračunava stvarni handover_ready i status za phase6_final karton.
+        /// Ako je IMA_AUTOPILOT, NIJE_PROVERENO, THERMAL_CRITICAL ili bilo koji HwTest FAIL -> handover_ready=false i status="NEEDS_ATTENTION".
+        /// </summary>
+        public static bool ComputePhase6HandoverReady(IDictionary<string, object> reportPayload, bool viewModelThermalCritical, out string computedStatus)
+        {
+            bool needsAttention = false;
+            if (viewModelThermalCritical)
+            {
+                needsAttention = true;
+            }
+
+            if (reportPayload != null)
+            {
+                // 1. Autopilot provera (IMA_AUTOPILOT ili NIJE_PROVERENO -> NEEDS_ATTENTION)
+                object apObj;
+                if (reportPayload.TryGetValue("autopilot", out apObj) && apObj is IDictionary<string, object>)
+                {
+                    var apDict = (IDictionary<string, object>)apObj;
+                    bool apLocked = ReadPayloadBool(apDict, "is_locked");
+                    string binaryVerdict = ReadPayloadString(apDict, "binary_verdict").ToUpperInvariant();
+                    if (apLocked ||
+                        binaryVerdict == "IMA_AUTOPILOT" ||
+                        binaryVerdict == "NIJE_PROVERENO")
+                    {
+                        needsAttention = true;
+                    }
+                }
+
+                // 2. Thermal critical provera
+                if (ReadPayloadBool(reportPayload, "thermal_critical") ||
+                    string.Equals(ReadPayloadString(reportPayload, "status"), "THERMAL_CRITICAL", StringComparison.OrdinalIgnoreCase))
+                {
+                    needsAttention = true;
+                }
+
+                // 3. HwTest FAIL i phase5_metrics.thermal_critical provera
+                object hwTestObj;
+                if (reportPayload.TryGetValue("hwtest", out hwTestObj) && hwTestObj is IDictionary<string, object>)
+                {
+                    var hwTestDict = (IDictionary<string, object>)hwTestObj;
+
+                    object p5Obj;
+                    if (hwTestDict.TryGetValue("phase5_metrics", out p5Obj) && p5Obj is IDictionary<string, object>)
+                    {
+                        if (ReadPayloadBool((IDictionary<string, object>)p5Obj, "thermal_critical"))
+                        {
+                            needsAttention = true;
+                        }
+                    }
+
+                    object sumObj;
+                    if (hwTestDict.TryGetValue("summary", out sumObj) && sumObj is IDictionary<string, object>)
+                    {
+                        var sumDict = (IDictionary<string, object>)sumObj;
+                        int failCnt = ReadPayloadInt(sumDict, "fail");
+                        string overall = ReadPayloadString(sumDict, "overall").ToUpperInvariant();
+                        if (failCnt > 0 || overall == "FAIL" || overall == "THERMAL_CRITICAL")
+                        {
+                            needsAttention = true;
+                        }
+                    }
+
+                    object testsObj;
+                    if (hwTestDict.TryGetValue("tests", out testsObj) && testsObj is System.Collections.IEnumerable)
+                    {
+                        foreach (object item in (System.Collections.IEnumerable)testsObj)
+                        {
+                            var td = item as IDictionary<string, object>;
+                            if (td == null) continue;
+                            string st = ReadPayloadString(td, "status").ToUpperInvariant();
+                            if (st == "FAIL")
+                            {
+                                needsAttention = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            bool handoverReady = !needsAttention;
+            computedStatus = handoverReady ? "COMPLETED" : "NEEDS_ATTENTION";
+            return handoverReady;
+        }
+
         private static string CleanAutopilotField(string raw)
         {
             if (string.IsNullOrWhiteSpace(raw)) return "";
             string trimmed = raw.Trim();
             if (IsPlaceholderHwValue(trimmed)) return "";
             if (trimmed.StartsWith("Nema (", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(trimmed, "Nema", StringComparison.OrdinalIgnoreCase))
+                string.Equals(trimmed, "Nema", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.StartsWith("无 (", StringComparison.Ordinal) ||
+                trimmed.StartsWith("无（", StringComparison.Ordinal) ||
+                string.Equals(trimmed, "无", StringComparison.Ordinal) ||
+                trimmed.IndexOf("未分配", StringComparison.Ordinal) >= 0 ||
+                trimmed.IndexOf("未检测", StringComparison.Ordinal) >= 0)
             {
                 return "";
             }
-            return trimmed;
+            string canonical = CanonicalizeTelemetryText(trimmed);
+            if (string.IsNullOrWhiteSpace(canonical) ||
+                canonical.StartsWith("Nema (", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(canonical, "Nema", StringComparison.OrdinalIgnoreCase))
+            {
+                return "";
+            }
+            return canonical;
         }
 
         public Dictionary<string, object> BuildAutopilotPayload()
@@ -2364,6 +2769,16 @@ namespace WIS.UI
             hw["battery"] = _viewModel.BatteryStatus ?? "";
             string disp = (_viewModel.HardwareInfo != null) ? (_viewModel.HardwareInfo.OverviewResolution ?? "") : "";
             hw["display"] = IsPlaceholderHwValue(disp) ? "" : disp.Trim();
+
+            // IMP-137: Upis dodatnih periferija u hw objekat završnog JSON kartona
+            object hwInfoObj = _viewModel.HardwareInfo;
+            hw["ir_camera"] = ReadBoolPropertySafe(hwInfoObj, "HasIrCamera");
+            hw["fingerprint"] = ReadBoolPropertySafe(hwInfoObj, "HasFingerprint");
+            hw["touchscreen"] = ReadBoolPropertySafe(hwInfoObj, "HasTouchscreen");
+            hw["wwan"] = ReadBoolPropertySafe(hwInfoObj, "HasWwan");
+            hw["esim"] = ReadBoolPropertySafe(hwInfoObj, "HasEsim");
+            hw["smart_card"] = ReadBoolPropertySafe(hwInfoObj, "HasSmartCard");
+            hw["nfc"] = ReadBoolPropertySafe(hwInfoObj, "HasNfc");
             return hw;
         }
 
@@ -2457,11 +2872,11 @@ namespace WIS.UI
                 // Hardware
                 data["hw"] = BuildHardwarePayload();
 
-                // Network
+                // Network (IMP-123: filtriraj loopback 127.0.0.1 IP adresu)
                 var net = new Dictionary<string, object>
                 {
                     { "wifi_ssid", _viewModel.WifiSsid ?? "" },
-                    { "ip", _viewModel.IpAddress ?? "" },
+                    { "ip", SanitizeTelemetryIpAddress(_viewModel.IpAddress) },
                     { "connection_type", _viewModel.ConnectionType ?? "" },
                     { "nas_latency", _viewModel.NasLatency ?? "" },
                     { "nas_status", _viewModel.NasStatus ?? "" },
@@ -2469,8 +2884,13 @@ namespace WIS.UI
                 };
                 data["network"] = net;
 
-                // Apps (IMP-39: čitanje iz thread-safe keša bez blokirajućeg _dispatcher.Invoke)
+                // Apps (IMP-39: čitanje iz thread-safe keša bez blokirajućeg _dispatcher.Invoke; IMP-120: License ne ostaje RUNNING u P5/P6)
                 Dictionary<string, string> appsDict = _viewModel.GetAppsStatusSnapshot();
+                if (_viewModel.CurrentPhase >= 5 && appsDict.ContainsKey("License") &&
+                    string.Equals((appsDict["License"] ?? "").Trim(), "RUNNING", StringComparison.OrdinalIgnoreCase))
+                {
+                    appsDict["License"] = ResolveLicenseAppStatusFromDisk();
+                }
                 data["apps"] = appsDict;
 
                 // Diagnostics
@@ -3305,6 +3725,28 @@ namespace WIS.UI
             }
         }
 
+        private static string ResolveLicenseAppStatusFromDisk()
+        {
+            try
+            {
+                const string licPath = @"C:\setup\license-status.json";
+                if (File.Exists(licPath))
+                {
+                    string licJson = File.ReadAllText(licPath, Encoding.UTF8);
+                    JsonNode licRoot = JsonHelper.Parse(licJson);
+                    if (licRoot != null && licRoot.IsObject)
+                    {
+                        bool winAct = licRoot["windows_activated"].AsBool(false);
+                        bool offInst = licRoot["office_installed"].AsBool(false);
+                        bool offAct = licRoot["office_activated"].AsBool(false);
+                        return (winAct && (!offInst || offAct)) ? "OK" : "WARN";
+                    }
+                }
+            }
+            catch { }
+            return "WARN";
+        }
+
         private static string SanitizeFleetIdSegment(string raw)
         {
             if (string.IsNullOrEmpty(raw)) return "UNKNOWN";
@@ -3380,6 +3822,10 @@ namespace WIS.UI
                     partialPayload["autopilot"] = BuildAutopilotPayload();
                     ApplyManualDriverBypassMetadata(partialPayload);
                     ApplyHotfixMetadata(partialPayload);
+                    EnrichLicenseTelemetryPayload(partialPayload);
+                    NormalizeFinalizedLicenseAppStatus(partialPayload, true);
+                    SanitizePayloadNetworkIp(partialPayload);
+                    CanonicalizeReportPayloadTextFields(partialPayload);
 
                     string serialized = JsonHelper.Serialize(partialPayload);
                     string url = HubUrl.TrimEnd('/') + "/api/devices/" + Uri.EscapeDataString(devId) + "/report";
@@ -3514,9 +3960,21 @@ namespace WIS.UI
                     {
                         reportPayload["hw"] = hwSnapshot;
                     }
+                    else if (reportPayload["hw"] is IDictionary<string, object>)
+                    {
+                        // IMP-137: Osiguraj da i postojeći servisni_karton.json dobije sveže periferije u hw objektu
+                        var existingHw = (IDictionary<string, object>)reportPayload["hw"];
+                        string[] periphKeys = new string[] { "ir_camera", "fingerprint", "touchscreen", "wwan", "esim", "smart_card", "nfc" };
+                        for (int pk = 0; pk < periphKeys.Length; pk++)
+                        {
+                            string pKey = periphKeys[pk];
+                            if (hwSnapshot.ContainsKey(pKey))
+                            {
+                                existingHw[pKey] = hwSnapshot[pKey];
+                            }
+                        }
+                    }
 
-                    reportPayload["status"] = "COMPLETED";
-                    reportPayload["handover_ready"] = true;
                     reportPayload["is_partial_hwtest"] = false;
                     reportPayload["report_stage"] = "phase6_final";
                     reportPayload["timestamp"] = DateTime.Now.ToString("o");
@@ -3554,6 +4012,16 @@ namespace WIS.UI
                     ApplyManualDriverBypassMetadata(reportPayload);
                     ApplyHotfixMetadata(reportPayload);
                     EnrichLicenseTelemetryPayload(reportPayload);
+                    NormalizeFinalizedLicenseAppStatus(reportPayload, true);
+                    SanitizePayloadNetworkIp(reportPayload);
+                    CanonicalizeReportPayloadTextFields(reportPayload);
+
+                    // IMP-115: Izračunaj stvarni handover_ready i status (NEEDS_ATTENTION za IMA_AUTOPILOT, NIJE_PROVERENO, THERMAL_CRITICAL ili HwTest FAIL)
+                    string finalComputedStatus;
+                    bool viewModelThermalCrit = ReadBoolPropertySafe(_viewModel, "CriticalStressFailure");
+                    bool handoverReady = ComputePhase6HandoverReady(reportPayload, viewModelThermalCrit, out finalComputedStatus);
+                    reportPayload["handover_ready"] = handoverReady;
+                    reportPayload["status"] = finalComputedStatus;
 
                     string serialized = JsonHelper.Serialize(reportPayload);
                     if (!string.IsNullOrEmpty(existingKartonPath))

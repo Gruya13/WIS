@@ -340,7 +340,9 @@ namespace WIS.UI
             if (state.HasCode14PendingReboot)
             {
                 state.IsUnlocked = false;
-                state.CanEmergencyUnlock = false;
+                // IMP-127b: Kada je driver_gate_reboots >= 2 i instalacija drajvera NIJE aktivna, vanredno otključavanje MORA biti omogućeno
+                int gateReboots = GetDeployStateInt("driver_gate_reboots", 0);
+                state.CanEmergencyUnlock = (!state.IsDriverInstallActive && gateReboots >= 2);
                 if (string.IsNullOrEmpty(state.ReasonTitle))
                 {
                     state.ReasonTitle = LocalizationService.Get("HwTGateRebootReqTitle", "Potreban je međurestart sistema radi aktivacije drajvera (Code 14)");
@@ -1400,6 +1402,141 @@ namespace WIS.UI
             catch { }
         }
 
+        private static bool ReadHwTestDetailBool(Dictionary<string, object> details, string key)
+        {
+            if (details == null || string.IsNullOrEmpty(key)) return false;
+            object val;
+            if (!details.TryGetValue(key, out val) || val == null) return false;
+            if (val is bool) return (bool)val;
+            string s = Convert.ToString(val).Trim().ToLowerInvariant();
+            return s == "true" || s == "1" || s == "yes";
+        }
+
+        private static string ReadHwTestDetailString(Dictionary<string, object> details, string key)
+        {
+            if (details == null || string.IsNullOrEmpty(key)) return "";
+            object val;
+            if (!details.TryGetValue(key, out val) || val == null) return "";
+            return Convert.ToString(val).Trim();
+        }
+
+        /// <summary>
+        /// IMP-137: Sinhronizuje potvrđene dodatne periferije (IR kamera, Fingerprint, Touchscreen) iz rezultata Faze 5 HwTest-a
+        /// u ViewModel.HardwareInfo kao autoritativne verifikacije koje kasniji WMI refresh ne može da pregazi sa false.
+        /// </summary>
+        private void SyncPeripheralsFromHwTestRunResult(HwTestRunResult runResult)
+        {
+            if (runResult == null || runResult.Tests == null) return;
+            if (ViewModel == null || ViewModel.HardwareInfo == null) return;
+
+            try
+            {
+                for (int i = 0; i < runResult.Tests.Count; i++)
+                {
+                    Dictionary<string, object> item = runResult.Tests[i];
+                    if (item == null) continue;
+
+                    string id = item.ContainsKey("id") && item["id"] != null
+                        ? Convert.ToString(item["id"]).Trim().ToLowerInvariant()
+                        : "";
+                    string status = item.ContainsKey("status") && item["status"] != null
+                        ? Convert.ToString(item["status"]).Trim().ToUpperInvariant()
+                        : "";
+                    string metricSummary = item.ContainsKey("metric_summary") && item["metric_summary"] != null
+                        ? Convert.ToString(item["metric_summary"]).Trim()
+                        : "";
+                    string reason = item.ContainsKey("reason") && item["reason"] != null
+                        ? Convert.ToString(item["reason"]).Trim()
+                        : "";
+
+                    Dictionary<string, object> details = null;
+                    object detailsObj;
+                    if (item.TryGetValue("details", out detailsObj) && detailsObj is Dictionary<string, object>)
+                    {
+                        details = (Dictionary<string, object>)detailsObj;
+                    }
+
+                    bool isNotApplicable = status == "NOTAPPLICABLE" || status == "NOT_APPLICABLE" || status == "NA" || status == "N/A";
+
+                    if (id == "ir_camera")
+                    {
+                        bool irPassed = ReadHwTestDetailBool(details, "ir_passed");
+                        string irCamName = ReadHwTestDetailString(details, "ir_camera_name");
+                        string camMode = ReadHwTestDetailString(details, "camera_mode");
+                        bool hasPhysicalIrInDetails = irPassed ||
+                            !string.IsNullOrEmpty(irCamName) ||
+                            string.Equals(camMode, "IR", StringComparison.OrdinalIgnoreCase) ||
+                            ReadHwTestDetailBool(details, "ir_auto_face_read");
+
+                        if (status == "PASS" || irPassed || !string.IsNullOrEmpty(irCamName) ||
+                            (status == "FAIL" && hasPhysicalIrInDetails))
+                        {
+                            string irDisplay = !string.IsNullOrEmpty(irCamName)
+                                ? string.Format("👁️ Da ({0})", irCamName)
+                                : LocalizationService.Instance.GetString("HwIrYes", "👁️ Da (Windows Hello Face)");
+                            ViewModel.HardwareInfo.ApplyIrCameraVerdict(true, irDisplay);
+                        }
+                    }
+                    else if (id == "camera")
+                    {
+                        bool irPassed = ReadHwTestDetailBool(details, "ir_passed");
+                        string irCamName = ReadHwTestDetailString(details, "ir_camera_name");
+                        if (irPassed || !string.IsNullOrEmpty(irCamName))
+                        {
+                            string irDisplay = !string.IsNullOrEmpty(irCamName)
+                                ? string.Format("👁️ Da ({0})", irCamName)
+                                : LocalizationService.Instance.GetString("HwIrYes", "👁️ Da (Windows Hello Face)");
+                            ViewModel.HardwareInfo.ApplyIrCameraVerdict(true, irDisplay);
+                        }
+                    }
+                    else if (id == "fingerprint")
+                    {
+                        if (!isNotApplicable)
+                        {
+                            string sensorName = ReadHwTestDetailString(details, "sensor_name");
+                            bool touchDetected = ReadHwTestDetailBool(details, "touch_detected");
+                            bool noSensorReason = !string.IsNullOrEmpty(reason) &&
+                                (reason.IndexOf("nije detektovan", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                 reason.IndexOf("nema čitač", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                 reason.IndexOf("no fingerprint", StringComparison.OrdinalIgnoreCase) >= 0);
+
+                            if (status == "PASS" || (status == "FAIL" && (!noSensorReason || !string.IsNullOrEmpty(sensorName) || touchDetected)))
+                            {
+                                string fpLabel = !string.IsNullOrEmpty(sensorName)
+                                    ? sensorName
+                                    : (!string.IsNullOrEmpty(metricSummary) ? metricSummary : "Fingerprint");
+                                ViewModel.HardwareInfo.ApplyFingerprintVerdict(true, fpLabel);
+                            }
+                        }
+                    }
+                    else if (id == "touchscreen")
+                    {
+                        if (!isNotApplicable)
+                        {
+                            bool hasDigitizerEvidence = ReadHwTestDetailBool(details, "serpentine_completed") ||
+                                ReadHwTestDetailBool(details, "infinity_completed") ||
+                                ReadHwTestDetailBool(details, "multitouch_5finger_hand") ||
+                                ReadHwTestDetailBool(details, "stylus_detected") ||
+                                ReadHwTestDetailBool(details, "has_touchscreen");
+                            bool noTouchReason = !string.IsNullOrEmpty(reason) &&
+                                (reason.IndexOf("nema touchscreen", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                 reason.IndexOf("nije detektovan", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                 reason.IndexOf("no touchscreen", StringComparison.OrdinalIgnoreCase) >= 0);
+
+                            if (status == "PASS" || hasDigitizerEvidence || (status == "FAIL" && !noTouchReason))
+                            {
+                                string touchLabel = LocalizationService.Get("HwTouchYesSimple", "🖐️ Podržan (Touchscreen)");
+                                ViewModel.HardwareInfo.ApplyTouchscreenVerdict(true, touchLabel);
+                            }
+                        }
+                    }
+                }
+
+                ViewModel.HardwareInfo.RebuildOverviewPeripherals(true);
+            }
+            catch { }
+        }
+
         private void OnEmbeddedHwTestReportSaved(HwTestRunResult runResult)
         {
             if (runResult == null || runResult.Summary == null) return;
@@ -1423,6 +1560,7 @@ namespace WIS.UI
             Dispatcher.BeginInvoke((Action)(() =>
             {
                 SyncBacklitKeyboardVerdictFromRunResult(runResult);
+                SyncPeripheralsFromHwTestRunResult(runResult);
 
                 bool allInteractiveDone = (pendingInteractive == 0) && !HasUnfinishedInteractiveHwTests();
                 bool hasIncompleteSkip = (skippedInteractive > 0);
