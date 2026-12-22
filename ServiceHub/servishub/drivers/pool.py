@@ -3577,6 +3577,7 @@ class DriverPoolManager:
         # Helper za prebacivanje pogrešno smeštenog Extension/SoftwareComponent paketa u globalne DCH mape
         dch_extensions = idx.setdefault("dch_extensions", {})
         dch_components = idx.setdefault("dch_components", {})
+        relocated_dch_pids = set()
 
         def _relocate_global_dch(pid: str, hw_hint: str = "") -> None:
             pmeta = pkgs.get(pid)
@@ -3584,16 +3585,33 @@ class DriverPoolManager:
                 return
             role = _get_pkg_dch_role(pmeta)
             inf_k = os.path.basename(str(pmeta.get("inf_name") or "").strip()).lower() or pid
+            already_relocated = pid in relocated_dch_pids
             if role == "extension":
-                hw_targets = [h.lower() for h in (pmeta.get("hwids") or []) if is_valid_pool_hwid(h) and not str(h).upper().startswith("SWC\\")]
-                if hw_hint and is_valid_pool_hwid(hw_hint) and not hw_hint.lower().startswith("swc\\") and hw_hint.lower() not in hw_targets:
-                    hw_targets.append(hw_hint.lower())
+                if already_relocated:
+                    hw_targets = (
+                        [hw_hint.lower()]
+                        if hw_hint and is_valid_pool_hwid(hw_hint) and not hw_hint.lower().startswith("swc\\")
+                        else []
+                    )
+                else:
+                    relocated_dch_pids.add(pid)
+                    hw_seen = {
+                        h.lower()
+                        for h in (pmeta.get("hwids") or [])
+                        if is_valid_pool_hwid(h) and not str(h).upper().startswith("SWC\\")
+                    }
+                    if hw_hint and is_valid_pool_hwid(hw_hint) and not hw_hint.lower().startswith("swc\\"):
+                        hw_seen.add(hw_hint.lower())
+                    hw_targets = list(hw_seen)
                 for hw_l in hw_targets:
                     bucket = dch_extensions.setdefault(hw_l, {})
                     cur = bucket.get(inf_k)
                     if not cur or not _valid_pkg(cur) or (cur != pid and self._is_package_better(pmeta, pkgs[cur])):
                         bucket[inf_k] = pid
             elif role == "software_component":
+                if already_relocated:
+                    return
+                relocated_dch_pids.add(pid)
                 for cid in (pmeta.get("component_ids") or []):
                     cid_l = _normalize_component_id(cid).lower()
                     if cid_l:
