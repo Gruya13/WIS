@@ -20,7 +20,12 @@ from servishub.reports import (
     diagnostics_contract,
     compute_handover_status,
     _atomic_write_json,
+    _atomic_write_text,
+    _sanitize_report_license_fields,
+    _filter_stale_session_errors,
     cleanup_stale_tmp_files,
+    generate_markdown_report,
+    has_canonical_autopilot_fields,
     is_enospc_error,
     is_partial_hwtest_payload,
     log_enospc_rate_limited,
@@ -32,6 +37,320 @@ from servishub.reports import (
     merge_autopilot_status,
     _parse_semver_tuple,
 )
+
+# IMP-131: Globalni lock za atomsku deduplikaciju i upsert završnih JSON kartona po install_session_id
+REPORT_SESSION_LOCK = threading.Lock()
+
+# IMP-123: Loopback / nespecifikovane IP adrese koje se ignorišu pri ažuriranju uređaja
+_INVALID_DEVICE_IPS = frozenset({"127.0.0.1", "::1", "0.0.0.0", "::", "localhost"})
+
+
+def is_ignored_loopback_ip(ip_val) -> bool:
+    """Vraća True za loopback ili prazne IP adrese (127.0.0.1, ::1, 0.0.0.0, 127.x.x.x)."""
+    if ip_val is None or isinstance(ip_val, bool):
+        return True
+    s = str(ip_val).strip().lower()
+    if not s or s in _INVALID_DEVICE_IPS:
+        return True
+    if s.startswith("127.") or s.startswith("::ffff:127.") or s == "::ffff:0.0.0.0":
+        return True
+    return False
+
+
+def merge_device_network_dict(existing_net, incoming_net) -> dict:
+    """
+    Spaja network dict uređaja uz zaštitu od loopback IP-a (IMP-123):
+    zadržava prethodni validan LAN/Wi-Fi `network.ip` ako je dolazni loopback/prazan.
+    """
+    base = dict(existing_net) if isinstance(existing_net, dict) else {}
+    inc = incoming_net if isinstance(incoming_net, dict) else {}
+
+    existing_valid_ip = ""
+    if not is_ignored_loopback_ip(base.get("ip")):
+        existing_valid_ip = str(base.get("ip")).strip()
+
+    merged = dict(base)
+    for k, v in inc.items():
+        if k == "ip" or v is None:
+            continue
+        merged[k] = v
+
+    inc_ip = inc.get("ip")
+    if not is_ignored_loopback_ip(inc_ip):
+        merged["ip"] = str(inc_ip).strip()
+    elif existing_valid_ip:
+        merged["ip"] = existing_valid_ip
+    elif "ip" in merged and is_ignored_loopback_ip(merged.get("ip")):
+        merged.pop("ip", None)
+
+    return merged
+
+
+def apply_device_ip_update(rec: dict, incoming_ip=None, incoming_network=None, client_ip: str = "") -> None:
+    """
+    Ažurira `ip`, `network.ip` i `client_ip` polja zapisa uređaja (IMP-123),
+    ignorišući loopback adrese (127.0.0.1, ::1, 0.0.0.0) i čuvajući prethodni validan LAN/Wi-Fi IP.
+    """
+    if not isinstance(rec, dict):
+        return
+
+    existing_net = rec.get("network") if isinstance(rec.get("network"), dict) else None
+    if isinstance(incoming_network, dict):
+        merged_net = merge_device_network_dict(existing_net, incoming_network)
+        rec["network"] = merged_net
+    elif existing_net is not None:
+        cleaned_net = merge_device_network_dict(existing_net, None)
+        rec["network"] = cleaned_net
+
+    cur_net_ip = ""
+    if isinstance(rec.get("network"), dict) and not is_ignored_loopback_ip(rec["network"].get("ip")):
+        cur_net_ip = str(rec["network"]["ip"]).strip()
+
+    existing_ip = "" if is_ignored_loopback_ip(rec.get("ip")) else str(rec.get("ip")).strip()
+    existing_client_ip = "" if is_ignored_loopback_ip(rec.get("client_ip")) else str(rec.get("client_ip")).strip()
+
+    valid_inc_ip = "" if is_ignored_loopback_ip(incoming_ip) else str(incoming_ip).strip()
+    valid_client_ip = "" if is_ignored_loopback_ip(client_ip) else str(client_ip).strip()
+
+    # 1. Polje `ip`: preferiraj dolazni validan `ip`, pa validan `network.ip`, pa postojeći validan `ip`
+    if valid_inc_ip:
+        rec["ip"] = valid_inc_ip
+    elif cur_net_ip:
+        rec["ip"] = cur_net_ip
+    elif existing_ip:
+        rec["ip"] = existing_ip
+    elif "ip" in rec and is_ignored_loopback_ip(rec.get("ip")):
+        rec.pop("ip", None)
+
+    # 2. Polje `network.ip`: sinhronizuj ako `network` postoji a `network.ip` fali dok imamo validan `ip`
+    if isinstance(rec.get("network"), dict) and is_ignored_loopback_ip(rec["network"].get("ip")):
+        fallback_net_ip = valid_inc_ip or existing_ip
+        if fallback_net_ip:
+            rec["network"]["ip"] = fallback_net_ip
+        else:
+            rec["network"].pop("ip", None)
+
+    # 3. Polje `client_ip`: nikad ne gazi validan LAN/Wi-Fi IP sa loopback adresom
+    if valid_client_ip:
+        rec["client_ip"] = valid_client_ip
+    elif existing_client_ip:
+        rec["client_ip"] = existing_client_ip
+    elif valid_inc_ip:
+        rec["client_ip"] = valid_inc_ip
+    elif cur_net_ip:
+        rec["client_ip"] = cur_net_ip
+    elif existing_ip:
+        rec["client_ip"] = existing_ip
+    elif "client_ip" in rec and is_ignored_loopback_ip(rec.get("client_ip")):
+        rec["client_ip"] = ""
+
+
+def _report_completeness_rank(rep: dict) -> tuple:
+    """Rang potpunosti JSON kartona radi izbora kanonskog fajla pri deduplikaciji (IMP-131)."""
+    if not isinstance(rep, dict):
+        return (0, 0, 0, 0, 0, 0)
+    has_handover = 1 if isinstance(rep.get("handover_ready"), bool) else 0
+    has_hwtest = 1 if isinstance(rep.get("hwtest"), dict) and bool(rep.get("hwtest")) else 0
+    has_bm = 1 if isinstance(rep.get("benchmark"), dict) and bool(rep.get("benchmark")) else 0
+    has_ap = 1 if isinstance(rep.get("autopilot"), dict) and bool(rep.get("autopilot")) else 0
+    apps_val = rep.get("apps")
+    has_apps = 1 if (isinstance(apps_val, dict) and len(apps_val) > 0) or (isinstance(apps_val, list) and len(apps_val) > 0) else 0
+    dur = _parse_duration_seconds(rep.get("duration_seconds") or rep.get("duration"))
+    if dur <= 0 and isinstance(rep.get("benchmark"), dict):
+        dur = _parse_duration_seconds(rep["benchmark"].get("total_phase_duration_sec"))
+    has_dur = 1 if dur > 0 else 0
+    return (has_handover + has_hwtest + has_bm + has_apps + has_dur + has_ap, has_hwtest, has_bm, has_handover, has_dur, dur)
+
+
+def find_existing_session_reports(reports_dir: str, install_session_id: str) -> list:
+    """
+    IMP-131: Pronalazi sve postojeće završne JSON kartone u `reports_dir` koji pripadaju
+    datom `install_session_id`. Vraća listu tuple-ova `(filename, filepath, data, mtime)`
+    sortiranu tako da je najbolji kanonski fajl prvi (preferira `YYYYMMDD_*_TK-*.json`
+    u odnosu na `report_*.json`).
+    """
+    target_sid = str(install_session_id or "").strip()
+    if not target_sid or not reports_dir or not os.path.isdir(reports_dir):
+        return []
+    target_sid_l = target_sid.lower()
+    real_reports_dir = os.path.realpath(reports_dir)
+    matches = []
+
+    try:
+        entries = os.listdir(reports_dir)
+    except OSError:
+        return []
+
+    for fn in entries:
+        fn_l = fn.lower()
+        if not fn_l.endswith(".json") or fn_l.endswith(".tmp") or fn_l == "device_info.json":
+            continue
+        fp = os.path.join(reports_dir, fn)
+        if os.path.islink(fp) or not os.path.isfile(fp):
+            continue
+        try:
+            if os.path.commonpath([real_reports_dir, os.path.realpath(fp)]) != real_reports_dir:
+                continue
+            mtime = os.path.getmtime(fp)
+            with open(fp, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        sid = str(data.get("install_session_id") or "").strip()
+        if sid and sid.lower() == target_sid_l:
+            matches.append((fn, fp, data, mtime))
+
+    def _canon_sort_key(item):
+        fn, _, data, mtime = item
+        fn_u = fn.upper()
+        not_legacy_prefix = 0 if fn_u.startswith("REPORT_") else 1
+        is_tk_file = 1 if "_TK-" in fn_u else 0
+        return (not_legacy_prefix, is_tk_file, _report_completeness_rank(data), mtime)
+
+    matches.sort(key=_canon_sort_key, reverse=True)
+    return matches
+
+
+def merge_session_report_payloads(existing_rep: dict, incoming_rep: dict) -> dict:
+    """
+    IMP-131: Spaja postojeći i dolazni karton za isti `install_session_id`, preferirajući:
+    - potpunije polje (`hw`, `apps`, `system_summary`, `errors`),
+    - noviji eksplicitan boolean `handover_ready` (nikad ne gazi bool sa `None`),
+    - ne-null pozitivan `duration_seconds` / `duration_formatted`,
+    - potpuniji `hwtest`, `autopilot`, `benchmark` (uklj. ugnježdene `phase_durations_sec`).
+    """
+    ex = existing_rep if isinstance(existing_rep, dict) else {}
+    inc = incoming_rep if isinstance(incoming_rep, dict) else {}
+
+    merged = merge_report_payloads(ex, inc)
+
+    # 1. Zaštita trajanja: nikad ne gazi pozitivan duration_seconds sa None ili 0
+    ex_dur = _parse_duration_seconds(ex.get("duration_seconds") or ex.get("duration"))
+    if ex_dur <= 0 and isinstance(ex.get("benchmark"), dict):
+        ex_dur = _parse_duration_seconds(ex["benchmark"].get("total_phase_duration_sec"))
+    inc_dur = _parse_duration_seconds(inc.get("duration_seconds") or inc.get("duration"))
+    if inc_dur <= 0 and isinstance(inc.get("benchmark"), dict):
+        inc_dur = _parse_duration_seconds(inc["benchmark"].get("total_phase_duration_sec"))
+
+    best_dur = max(ex_dur, inc_dur)
+    if best_dur > 0:
+        merged["duration_seconds"] = int(best_dur)
+        inc_fmt = str(inc.get("duration_formatted") or "").strip()
+        ex_fmt = str(ex.get("duration_formatted") or "").strip()
+        if inc_dur >= ex_dur and inc_fmt and inc_fmt not in ("N/A", "0m 00s"):
+            merged["duration_formatted"] = inc_fmt
+        elif ex_fmt and ex_fmt not in ("N/A", "0m 00s") and ex_dur >= inc_dur:
+            merged["duration_formatted"] = ex_fmt
+        else:
+            merged["duration_formatted"] = f"{int(best_dur) // 60}m {int(best_dur) % 60:02d}s"
+
+    # 2. handover_ready: noviji eksplicitan boolean pobeđuje; None nikad ne gazi postojeći bool
+    if isinstance(inc.get("handover_ready"), bool):
+        merged["handover_ready"] = inc["handover_ready"]
+    elif isinstance(ex.get("handover_ready"), bool):
+        merged["handover_ready"] = ex["handover_ready"]
+
+    # 3. hwtest: duboki merge (sačuvaj postojeće ako je dolazni prazan/None)
+    ex_hwtest = ex.get("hwtest") if isinstance(ex.get("hwtest"), dict) and ex.get("hwtest") else None
+    inc_hwtest = inc.get("hwtest") if isinstance(inc.get("hwtest"), dict) and inc.get("hwtest") else None
+    if ex_hwtest and inc_hwtest:
+        comb_hw = dict(ex_hwtest)
+        for k, v in inc_hwtest.items():
+            if isinstance(v, dict) and isinstance(comb_hw.get(k), dict):
+                if v:
+                    sub = dict(comb_hw[k])
+                    for sk, sv in v.items():
+                        if sv not in (None, "", [], {}):
+                            sub[sk] = sv
+                    comb_hw[k] = sub
+            elif v not in (None, "", [], {}):
+                comb_hw[k] = v
+        merged["hwtest"] = comb_hw
+    elif inc_hwtest:
+        merged["hwtest"] = dict(inc_hwtest)
+    elif ex_hwtest:
+        merged["hwtest"] = dict(ex_hwtest)
+
+    # 4. benchmark: duboki merge uključujući phase_durations_sec
+    ex_bm = ex.get("benchmark") if isinstance(ex.get("benchmark"), dict) and ex.get("benchmark") else None
+    inc_bm = inc.get("benchmark") if isinstance(inc.get("benchmark"), dict) and inc.get("benchmark") else None
+    if ex_bm and inc_bm:
+        comb_bm = dict(ex_bm)
+        for k, v in inc_bm.items():
+            if k == "phase_durations_sec" and isinstance(v, dict):
+                old_ph = comb_bm.get("phase_durations_sec") if isinstance(comb_bm.get("phase_durations_sec"), dict) else {}
+                new_ph = dict(old_ph)
+                for pk, pv in v.items():
+                    if pv not in (None, "") and (not isinstance(pv, (int, float)) or pv > 0 or pk not in new_ph):
+                        new_ph[pk] = pv
+                comb_bm["phase_durations_sec"] = new_ph
+            elif isinstance(v, dict) and isinstance(comb_bm.get(k), dict):
+                if v:
+                    sub = dict(comb_bm[k])
+                    for sk, sv in v.items():
+                        if sv not in (None, "", [], {}):
+                            sub[sk] = sv
+                    comb_bm[k] = sub
+            elif v not in (None, "", [], {}):
+                comb_bm[k] = v
+        merged["benchmark"] = comb_bm
+    elif inc_bm:
+        merged["benchmark"] = dict(inc_bm)
+    elif ex_bm:
+        merged["benchmark"] = dict(ex_bm)
+
+    # 5. autopilot: strogo čuvanje zaključanog/potpunijeg nalaza
+    merged_ap = merge_autopilot_status(ex.get("autopilot"), inc.get("autopilot"), default_source="report")
+    if merged_ap:
+        merged["autopilot"] = merged_ap
+
+    # 6. install_session_id uvek sačuvan
+    eff_sid = str(inc.get("install_session_id") or ex.get("install_session_id") or "").strip()
+    if eff_sid:
+        merged["install_session_id"] = eff_sid
+
+    # 7. IMP-123: Ne čuvaj loopback IP u network / ip polju izveštaja
+    if isinstance(ex.get("network"), dict) or isinstance(inc.get("network"), dict):
+        merged["network"] = merge_device_network_dict(ex.get("network"), inc.get("network"))
+    if is_ignored_loopback_ip(merged.get("ip")):
+        if not is_ignored_loopback_ip(ex.get("ip")):
+            merged["ip"] = str(ex["ip"]).strip()
+        elif isinstance(merged.get("network"), dict) and not is_ignored_loopback_ip(merged["network"].get("ip")):
+            merged["ip"] = str(merged["network"]["ip"]).strip()
+        else:
+            merged.pop("ip", None)
+
+    return merged
+
+
+def finalize_session_report_payload(payload: dict) -> dict:
+    """Primenjuje standardnu sanitizaciju kartona (licence, image_type, autopilot, stale errors) pre atomskog upisa."""
+    sanitized = _sanitize_report_license_fields(payload)
+    if isinstance(sanitized.get("hw"), dict):
+        if not sanitized["hw"].get("display") and sanitized.get("display"):
+            sanitized["hw"]["display"] = sanitized["display"]
+    elif sanitized.get("display"):
+        sanitized["hw"] = {"display": sanitized["display"]}
+
+    img_type, wim_ver, _ = extract_image_profile(sanitized)
+    sanitized["image_type"] = img_type
+    if wim_ver != "unknown" or "wim_version" in sanitized:
+        sanitized["wim_version"] = wim_ver
+
+    if isinstance(sanitized.get("autopilot"), dict) and sanitized["autopilot"]:
+        ap_st = str(sanitized["autopilot"].get("status") or "").strip().upper()
+        if has_canonical_autopilot_fields(sanitized["autopilot"]) or ap_st in ("AUTOPILOT", "LOCKED", "IMA_AUTOPILOT"):
+            sanitized["autopilot"] = normalize_autopilot_payload(sanitized["autopilot"], default_source="report")
+
+    if isinstance(sanitized.get("errors"), list) and sanitized["errors"]:
+        sanitized["errors"] = _filter_stale_session_errors(sanitized, {}, sanitized["errors"])
+    elif isinstance(sanitized.get("errors"), str) and sanitized["errors"].strip():
+        filtered_errs = _filter_stale_session_errors(sanitized, {}, [sanitized["errors"]])
+        sanitized["errors"] = filtered_errs[0] if filtered_errs else ""
+
+    return sanitized
 
 # IMP-102: Stroga serverska allowlista dozvoljenih daljinskih akcija (bez proizvoljnog shell/PS izvršavanja)
 ALLOWED_REMOTE_COMMAND_ACTIONS = frozenset({
@@ -1367,7 +1686,9 @@ class FleetStore:
         comp_name = payload.get("computer_name") or "UNKNOWN-PC"
         dev_id = sanitize_id(comp_name)
         now = time.time()
-        payload["client_ip"] = client_ip
+        incoming_ip_val = payload.get("ip")
+        incoming_network_val = payload.get("network") if isinstance(payload.get("network"), dict) else None
+        effective_client_ip = "" if is_ignored_loopback_ip(client_ip) else str(client_ip).strip()
         payload["last_seen"] = now
 
         # Izdvajanje novih senzorskih polja
@@ -1399,7 +1720,7 @@ class FleetStore:
         install_sid = str(payload.get("install_session_id") or "").strip()
         incoming_autopilot = payload.get("autopilot") if isinstance(payload.get("autopilot"), dict) else None
         incoming_executed_cmds = payload.get("executed_commands") if isinstance(payload.get("executed_commands"), list) else None
-        for reserved_k in ("hw", "autopilot", "executed_commands", "image_type", "wim_version"):
+        for reserved_k in ("hw", "autopilot", "executed_commands", "image_type", "wim_version", "ip", "network", "client_ip"):
             if reserved_k in clean_update:
                 del clean_update[reserved_k]
 
@@ -1410,7 +1731,7 @@ class FleetStore:
                     "computer_name": comp_name,
                     "device_id": payload.get("device_id") or dev_id,
                 }
-                print(f"[*] [NOVI RAČUNAR] Detektovan u servisu: {comp_name} ({client_ip})")
+                print(f"[*] [NOVI RAČUNAR] Detektovan u servisu: {comp_name} ({effective_client_ip or client_ip})")
             existing_rec = self.fleet_devices[dev_id]
             if install_sid:
                 self._handle_install_session_change_locked(dev_id, install_sid, comp_name=comp_name)
@@ -1484,6 +1805,12 @@ class FleetStore:
                 default_source="heartbeat",
             )
             existing_rec.update(clean_update)
+            apply_device_ip_update(
+                existing_rec,
+                incoming_ip=incoming_ip_val,
+                incoming_network=incoming_network_val,
+                client_ip=client_ip,
+            )
             existing_rec["image_type"] = merged_img_type
             existing_rec["wim_version"] = merged_wim_ver
             if merged_ap:
@@ -1498,13 +1825,13 @@ class FleetStore:
                 str(dev_id).upper().startswith("TK-")
                 or str(comp_name).upper().startswith("TK-")
                 or bool(eff_sn)
-                or bool(client_ip)
+                or bool(effective_client_ip)
             ):
                 self.cleanup_duplicate_devices_locked(
                     dev_id,
                     comp_name=comp_name,
                     serial_num=eff_sn,
-                    client_ip=client_ip,
+                    client_ip=effective_client_ip,
                     previous_hostname=prev_host,
                 )
 
@@ -1859,8 +2186,13 @@ class FleetStore:
                 "hw": merged_hw,
                 "started_at": payload.get("timestamp", datetime.now().isoformat()),
                 "last_seen": now,
-                "client_ip": client_ip,
             })
+            apply_device_ip_update(
+                rec,
+                incoming_ip=payload.get("ip"),
+                incoming_network=payload.get("network") if isinstance(payload.get("network"), dict) else None,
+                client_ip=client_ip,
+            )
             if merged_ap:
                 rec["autopilot"] = merged_ap
             elif "autopilot" not in rec:
@@ -1872,17 +2204,18 @@ class FleetStore:
                 rec.update(sensors)
 
             eff_sn = canonical_sn or self._extract_canonical_serial(rec, rec.get("hw"))
+            eff_start_ip = "" if is_ignored_loopback_ip(client_ip) else str(client_ip).strip()
             if (
                 str(dev_id).upper().startswith("TK-")
                 or str(comp_name).upper().startswith("TK-")
                 or bool(eff_sn)
-                or bool(client_ip)
+                or bool(eff_start_ip)
             ):
                 self.cleanup_duplicate_devices_locked(
                     dev_id,
                     comp_name=effective_comp_name,
                     serial_num=eff_sn,
-                    client_ip=client_ip,
+                    client_ip=eff_start_ip,
                     previous_hostname=prev_host,
                 )
 
@@ -1919,8 +2252,14 @@ class FleetStore:
         if is_partial_hwtest_payload(payload):
             with self.fleet_lock:
                 if dev_id not in self.fleet_devices:
-                    self.fleet_devices[dev_id] = {"computer_name": comp_name, "client_ip": client_ip}
+                    self.fleet_devices[dev_id] = {"computer_name": comp_name}
                 rec = self.fleet_devices[dev_id]
+                apply_device_ip_update(
+                    rec,
+                    incoming_ip=payload.get("ip"),
+                    incoming_network=payload.get("network") if isinstance(payload.get("network"), dict) else None,
+                    client_ip=client_ip,
+                )
                 if isinstance(payload.get("hwtest"), dict) and payload["hwtest"]:
                     rec["hwtest"] = payload["hwtest"]
                 if payload.get("manual_driver_bypass") is True:
@@ -1937,16 +2276,16 @@ class FleetStore:
                     dev_id,
                     comp_name=comp_name,
                     serial_num=canonical_sn,
-                    client_ip=client_ip,
+                    client_ip="" if is_ignored_loopback_ip(client_ip) else str(client_ip).strip(),
                     previous_hostname=prev_host,
                 )
             return dev_id
 
         enriched_payload = self.enrich_report_payload(dev_id, payload, comp_name=comp_name)
 
-        duration_formatted = enriched_payload.get("duration_formatted", "N/A")
-        duration_seconds = enriched_payload.get("duration_seconds", 0)
-        if (not duration_seconds or duration_seconds == 0) and enriched_payload.get("duration"):
+        duration_formatted = enriched_payload.get("duration_formatted") or "N/A"
+        duration_seconds = _parse_duration_seconds(enriched_payload.get("duration_seconds"))
+        if duration_seconds <= 0 and enriched_payload.get("duration"):
             parsed_dur = _parse_duration_seconds(enriched_payload.get("duration"))
             if parsed_dur > 0:
                 duration_seconds = parsed_dur
@@ -1957,12 +2296,18 @@ class FleetStore:
 
         now_ts = time.time()
         skip_disk_write = False
+        install_sid = str(enriched_payload.get("install_session_id") or "").strip()
 
         with self.fleet_lock:
             if dev_id not in self.fleet_devices:
-                self.fleet_devices[dev_id] = {"computer_name": comp_name, "client_ip": client_ip}
+                self.fleet_devices[dev_id] = {"computer_name": comp_name}
             rec = self.fleet_devices[dev_id]
-            install_sid = str(enriched_payload.get("install_session_id") or "").strip()
+            apply_device_ip_update(
+                rec,
+                incoming_ip=enriched_payload.get("ip"),
+                incoming_network=enriched_payload.get("network") if isinstance(enriched_payload.get("network"), dict) else None,
+                client_ip=client_ip,
+            )
             if install_sid:
                 self._handle_install_session_change_locked(dev_id, install_sid, comp_name=comp_name)
 
@@ -1982,11 +2327,13 @@ class FleetStore:
                 and last_saved_ts > 0.0
                 and (now_ts - last_saved_ts) <= 45.0
             ):
-                ex_comp = self._report_completeness(existing_rep)
-                in_comp = self._report_completeness(enriched_payload)
-                if ex_comp[0] > 0 and ex_comp[1] >= in_comp[1] and ex_comp[2] >= in_comp[2] and ex_comp[0] >= in_comp[0]:
-                    skip_disk_write = True
-                    enriched_payload = self._merge_reports_in_memory(existing_rep, enriched_payload)
+                existing_rep_sid = str(existing_rep.get("install_session_id") or "").strip()
+                if not (install_sid and existing_rep_sid and install_sid.lower() != existing_rep_sid.lower()):
+                    ex_comp = self._report_completeness(existing_rep)
+                    in_comp = self._report_completeness(enriched_payload)
+                    if ex_comp[0] > 0 and ex_comp[1] >= in_comp[1] and ex_comp[2] >= in_comp[2] and ex_comp[0] >= in_comp[0]:
+                        skip_disk_write = True
+                        enriched_payload = merge_session_report_payloads(existing_rep, enriched_payload)
 
             effective_comp_name = (
                 rec.get("computer_name") or dev_id
@@ -1998,8 +2345,8 @@ class FleetStore:
             apps = enriched_payload.get("apps", {})
             system_summary = enriched_payload.get("system_summary", {})
             merged_hw = enriched_payload.get("hw", {}) if isinstance(enriched_payload.get("hw"), dict) else {}
-            duration_seconds = enriched_payload.get("duration_seconds", duration_seconds)
-            duration_formatted = enriched_payload.get("duration_formatted", duration_formatted)
+            duration_seconds = _parse_duration_seconds(enriched_payload.get("duration_seconds")) or duration_seconds
+            duration_formatted = enriched_payload.get("duration_formatted") or duration_formatted
 
             rec.update({
                 "computer_name": effective_comp_name,
@@ -2036,6 +2383,8 @@ class FleetStore:
                 rec["serial_number"] = enriched_payload["serial_number"]
             if not is_placeholder_hw_value(enriched_payload.get("chassis")):
                 rec["chassis"] = enriched_payload["chassis"]
+            if install_sid:
+                rec["install_session_id"] = install_sid
             sensors = self._extract_telemetry_sensors(enriched_payload)
             if sensors:
                 rec.update(sensors)
@@ -2045,22 +2394,61 @@ class FleetStore:
                 dev_id,
                 comp_name=effective_comp_name,
                 serial_num=enriched_payload.get("serial_number", ""),
-                client_ip=client_ip,
+                client_ip="" if is_ignored_loopback_ip(client_ip) else str(client_ip).strip(),
                 previous_hostname=prev_host,
             )
 
-        if self.reports_dir and not skip_disk_write:
-            target_id = enriched_payload.get("serial_number") or comp_name
-            date_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-            report_filename = f"report_{sanitize_id(target_id)}_{date_str}.json"
-            report_filepath = os.path.join(self.reports_dir, report_filename)
+        if self.reports_dir:
             try:
                 os.makedirs(self.reports_dir, exist_ok=True)
-                _atomic_write_json(report_filepath, enriched_payload)
-                with self.fleet_lock:
-                    self.fleet_devices[dev_id]["latest_report_file"] = report_filepath
-                    self.fleet_devices[dev_id]["latest_report"] = enriched_payload
-                    self.fleet_devices[dev_id]["_last_report_saved_ts"] = time.time()
+                with REPORT_SESSION_LOCK:
+                    existing_session_matches = (
+                        find_existing_session_reports(self.reports_dir, install_sid)
+                        if install_sid
+                        else []
+                    )
+                    if existing_session_matches:
+                        # IMP-131: Pronađen kanonski karton za isti install_session_id —
+                        # merge-uj i atomski ažuriraj TAJ ISTI fajl (bez kreiranja novog report_*.json).
+                        _, canon_fp, _, _ = existing_session_matches[0]
+                        base_disk_data = {}
+                        for _, _, m_data, _ in reversed(existing_session_matches):
+                            base_disk_data = merge_session_report_payloads(base_disk_data, m_data) if base_disk_data else dict(m_data)
+                        final_payload = merge_session_report_payloads(base_disk_data, enriched_payload)
+                        final_payload = finalize_session_report_payload(final_payload)
+                        _atomic_write_json(canon_fp, final_payload)
+                        md_fp = canon_fp[:-5] + ".md"
+                        if os.path.isfile(md_fp):
+                            _atomic_write_text(md_fp, generate_markdown_report(final_payload))
+                        with self.fleet_lock:
+                            dev_rec = self.fleet_devices.get(dev_id)
+                            if isinstance(dev_rec, dict):
+                                dev_rec["latest_report_file"] = canon_fp
+                                dev_rec["latest_report"] = final_payload
+                                dev_rec["_last_report_saved_ts"] = time.time()
+                                if final_payload.get("duration_seconds"):
+                                    dev_rec["duration_seconds"] = final_payload["duration_seconds"]
+                                if final_payload.get("duration_formatted"):
+                                    dev_rec["duration_formatted"] = final_payload["duration_formatted"]
+                                if isinstance(final_payload.get("handover_ready"), bool):
+                                    dev_rec["handover_ready"] = final_payload["handover_ready"]
+                                if isinstance(final_payload.get("hwtest"), dict) and final_payload["hwtest"]:
+                                    dev_rec["hwtest"] = final_payload["hwtest"]
+                                if isinstance(final_payload.get("benchmark"), dict) and final_payload["benchmark"]:
+                                    dev_rec["benchmark"] = final_payload["benchmark"]
+                                if isinstance(final_payload.get("autopilot"), dict) and final_payload["autopilot"]:
+                                    dev_rec["autopilot"] = final_payload["autopilot"]
+                    elif not skip_disk_write:
+                        target_id = enriched_payload.get("serial_number") or comp_name
+                        date_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+                        report_filename = f"report_{sanitize_id(target_id)}_{date_str}.json"
+                        report_filepath = os.path.join(self.reports_dir, report_filename)
+                        final_payload = finalize_session_report_payload(enriched_payload)
+                        _atomic_write_json(report_filepath, final_payload)
+                        with self.fleet_lock:
+                            self.fleet_devices[dev_id]["latest_report_file"] = report_filepath
+                            self.fleet_devices[dev_id]["latest_report"] = final_payload
+                            self.fleet_devices[dev_id]["_last_report_saved_ts"] = time.time()
             except Exception as e:
                 if is_enospc_error(e):
                     self._prune_old_disk_logs(time.time(), force=True)
@@ -2095,13 +2483,14 @@ class FleetStore:
         canonical_sn = self._extract_canonical_serial(payload, incoming_hw)
         prev_host = str(payload.get("previous_hostname") or "").strip()
 
+        eff_sess_ip = "" if is_ignored_loopback_ip(client_ip) else str(client_ip).strip()
         session_record = {
             "session_id": session_id,
             "computer_name": comp_name,
             "previous_hostname": prev_host,
             "serial_number": canonical_sn,
             "device_model": model_info,
-            "client_ip": client_ip,
+            "client_ip": eff_sess_ip,
             "last_seen": now,
             "updated_at": datetime.now().isoformat(),
             "phase": phase,
@@ -2168,7 +2557,6 @@ class FleetStore:
             )
             self.fleet_devices[dev_id].update({
                 "computer_name": effective_comp_name,
-                "client_ip": client_ip,
                 "last_seen": now,
                 "phase": phase,
                 "sub_phase": sub_phase,
@@ -2178,6 +2566,15 @@ class FleetStore:
                 "is_paused": is_paused,
                 "usb_free": usb_free,
             })
+            sess_net = payload.get("network") if isinstance(payload.get("network"), dict) else (
+                tab_data.get("network") if isinstance(tab_data, dict) and isinstance(tab_data.get("network"), dict) else None
+            )
+            apply_device_ip_update(
+                self.fleet_devices[dev_id],
+                incoming_ip=payload.get("ip"),
+                incoming_network=sess_net,
+                client_ip=client_ip,
+            )
             if canonical_sn and is_placeholder_hw_value(self.fleet_devices[dev_id].get("serial_number")):
                 self.fleet_devices[dev_id]["serial_number"] = canonical_sn
             if prev_host:
@@ -2187,7 +2584,7 @@ class FleetStore:
                     dev_id,
                     comp_name=effective_comp_name,
                     serial_num=canonical_sn,
-                    client_ip=client_ip,
+                    client_ip=eff_sess_ip,
                     previous_hostname=prev_host,
                 )
             if tab_data and isinstance(tab_data, dict):
@@ -2367,6 +2764,18 @@ class FleetStore:
                     status_lbl = "Upozorenje"
 
                 d_copy = dict(d)
+                # IMP-123: Ne izlaži loopback IP (127.0.0.1 / ::1 / 0.0.0.0) na Dashboardu
+                if isinstance(d_copy.get("network"), dict):
+                    d_copy["network"] = merge_device_network_dict(d_copy["network"], None)
+                if is_ignored_loopback_ip(d_copy.get("ip")):
+                    net_ip = (d_copy.get("network") or {}).get("ip") if isinstance(d_copy.get("network"), dict) else ""
+                    if not is_ignored_loopback_ip(net_ip):
+                        d_copy["ip"] = str(net_ip).strip()
+                    else:
+                        d_copy.pop("ip", None)
+                if is_ignored_loopback_ip(d_copy.get("client_ip")):
+                    fallback_ip = d_copy.get("ip") or ((d_copy.get("network") or {}).get("ip") if isinstance(d_copy.get("network"), dict) else "")
+                    d_copy["client_ip"] = str(fallback_ip).strip() if not is_ignored_loopback_ip(fallback_ip) else ""
                 d_copy["is_online"] = is_online
                 d_copy["last_seen_sec_ago"] = sec_ago
                 d_copy["status_label"] = status_lbl
@@ -2858,8 +3267,12 @@ class FleetStore:
             merged_ap = merge_autopilot_status(rec.get("autopilot"), normalized_in, default_source=default_src)
             rec["autopilot"] = merged_ap
             rec["last_seen"] = now
-            if client_ip and not rec.get("client_ip"):
-                rec["client_ip"] = client_ip
+            apply_device_ip_update(
+                rec,
+                incoming_ip=payload.get("ip"),
+                incoming_network=payload.get("network") if isinstance(payload.get("network"), dict) else None,
+                client_ip=client_ip,
+            )
             if canonical_sn:
                 self._serial_index[canonical_sn] = target_key
                 if is_placeholder_hw_value(rec.get("serial_number")):

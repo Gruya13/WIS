@@ -20,11 +20,23 @@ from urllib.parse import urlparse, parse_qs, unquote, quote
 from http.server import BaseHTTPRequestHandler
 
 from servishub.config import active_config
-from servishub.telemetry import FLEET_STORE, is_placeholder_hw_value, merge_hw_dicts
+from servishub.telemetry import (
+    FLEET_STORE,
+    REPORT_SESSION_LOCK,
+    apply_device_ip_update,
+    finalize_session_report_payload,
+    find_existing_session_reports,
+    is_ignored_loopback_ip,
+    is_placeholder_hw_value,
+    merge_hw_dicts,
+    merge_session_report_payloads,
+)
 from servishub.drivers.cache import sanitize_id
 from servishub.drivers.hwid import generate_hwid_candidates
 from servishub.drivers.version import is_catalog_driver_newer
 from servishub.reports import (
+    _atomic_write_json,
+    _atomic_write_text,
     generate_markdown_report,
     save_device_report,
     get_device_history,
@@ -404,37 +416,46 @@ class ServisHubHandler(BaseHTTPRequestHandler):
 
     def _send_json(self, data, code=200):
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self._send_cors_headers()
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Payload-Version, X-WIS-Version, X-WIS-SHA256, X-Driver-ID, X-Client-Timestamp, X-Update-Filename, X-Update-KB, X-OS-Build, X-Model-Name, X-Model-Filename, X-ServisHub-Token, X-ServisHub-Admin-Token, X-ServisHub-Client-Token, Authorization")
-        self._send_security_headers()
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self._send_cors_headers()
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Payload-Version, X-WIS-Version, X-WIS-SHA256, X-Driver-ID, X-Client-Timestamp, X-Update-Filename, X-Update-KB, X-OS-Build, X-Model-Name, X-Model-Filename, X-ServisHub-Token, X-ServisHub-Admin-Token, X-ServisHub-Client-Token, Authorization")
+            self._send_security_headers()
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            if hasattr(self.wfile, "flush"):
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            return
 
     def _stream_file(self, file_path, filename, content_type="application/octet-stream", extra_headers=None):
         file_size = os.path.getsize(file_path)
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
-        self.send_header("Content-Length", str(file_size))
-        self._send_cors_headers()
-        self._send_security_headers()
-        if extra_headers:
-            for k, v in extra_headers.items():
-                if v is not None:
-                    self.send_header(k, str(v))
-        self.end_headers()
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.send_header("Content-Length", str(file_size))
+            self._send_cors_headers()
+            self._send_security_headers()
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    if v is not None:
+                        self.send_header(k, str(v))
+            self.end_headers()
 
-        with open(file_path, "rb") as f:
-            while True:
-                chunk = f.read(65536)
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-        self.wfile.flush()
+            with open(file_path, "rb") as f:
+                while True:
+                    chunk = f.read(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+            if hasattr(self.wfile, "flush"):
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            return
 
     @classmethod
     def _prune_driver_dl_jobs_locked(cls):
@@ -533,38 +554,41 @@ class ServisHubHandler(BaseHTTPRequestHandler):
         from servishub.drivers.pool import FORBIDDEN_DRIVER_EXTENSIONS
 
         safe_fn = os.path.basename(str(filename or "driver_pool_bundle.tar")).replace('"', "_")
-        self.send_response(200)
-        self.send_header("Content-Type", "application/x-tar")
-        self.send_header("Content-Disposition", f'attachment; filename="{safe_fn}"')
-        self.send_header("Connection", "close")
-        self.close_connection = True
-        self._send_cors_headers()
-        self._send_security_headers()
-        if isinstance(extra_headers, dict):
-            for hk, hv in extra_headers.items():
-                if hv is not None and hk.lower() != "x-model-sha256":
-                    self.send_header(str(hk), str(hv))
-        self.end_headers()
-
-        with tarfile.open(fileobj=self.wfile, mode="w|") as tf:
-            for pid, pmeta, pdir in (package_entries or []):
-                if not pdir or not os.path.isdir(pdir) or os.path.islink(pdir):
-                    continue
-                stem = re.sub(r"[^a-zA-Z0-9._-]+", "_", str((pmeta or {}).get("inf_stem") or "drv")).strip("_") or "drv"
-                folder_prefix = f"{stem}_{str(pid)[:8]}"
-                for rdir, _, files in os.walk(pdir, followlinks=False):
-                    for fn in sorted(files):
-                        if fn.lower().endswith(FORBIDDEN_DRIVER_EXTENSIONS):
-                            continue
-                        full_f = os.path.join(rdir, fn)
-                        if os.path.islink(full_f):
-                            continue
-                        rel = os.path.relpath(full_f, pdir).replace("\\", "/")
-                        tf.add(full_f, arcname=f"{folder_prefix}/{rel}", recursive=False)
         try:
-            self.wfile.flush()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-tar")
+            self.send_header("Content-Disposition", f'attachment; filename="{safe_fn}"')
+            self.send_header("Connection", "close")
+            self.close_connection = True
+            self._send_cors_headers()
+            self._send_security_headers()
+            if isinstance(extra_headers, dict):
+                for hk, hv in extra_headers.items():
+                    if hv is not None and hk.lower() != "x-model-sha256":
+                        self.send_header(str(hk), str(hv))
+            self.end_headers()
+
+            with tarfile.open(fileobj=self.wfile, mode="w|") as tf:
+                for pid, pmeta, pdir in (package_entries or []):
+                    if not pdir or not os.path.isdir(pdir) or os.path.islink(pdir):
+                        continue
+                    stem = re.sub(r"[^a-zA-Z0-9._-]+", "_", str((pmeta or {}).get("inf_stem") or "drv")).strip("_") or "drv"
+                    folder_prefix = f"{stem}_{str(pid)[:8]}"
+                    for rdir, _, files in os.walk(pdir, followlinks=False):
+                        for fn in sorted(files):
+                            if fn.lower().endswith(FORBIDDEN_DRIVER_EXTENSIONS):
+                                continue
+                            full_f = os.path.join(rdir, fn)
+                            if os.path.islink(full_f):
+                                continue
+                            rel = os.path.relpath(full_f, pdir).replace("\\", "/")
+                            tf.add(full_f, arcname=f"{folder_prefix}/{rel}", recursive=False)
+            if hasattr(self.wfile, "flush"):
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            return
         except OSError:
-            pass
+            return
 
     def _maybe_trigger_async_oem_ingest(
         self,
@@ -1238,6 +1262,105 @@ class ServisHubHandler(BaseHTTPRequestHandler):
                 self._send_json({"status": "ok", "count": len(manifests), "manifests": manifests})
             except Exception as e:
                 self._send_json({"error": f"Greška pri čitanju manifesta Driver Pool-a: {e}"}, 500)
+            return
+
+        if path == "/api/drivers/pool/bundle" or path.startswith("/api/drivers/pool/bundle/"):
+            # IMP-126: P5 mikro-bundle GET /api/drivers/pool/bundle/<model>?hwids=hwid1,hwid2,...
+            query_params = parse_qs(parsed.query)
+            if path.startswith("/api/drivers/pool/bundle/"):
+                raw_model = path[len("/api/drivers/pool/bundle/"):].strip("/")
+                model_name = unquote(raw_model).strip()
+            else:
+                model_name = unquote((query_params.get("model") or [""])[0]).strip()
+
+            raw_hwids_params = query_params.get("hwids") or query_params.get("missing_hwids") or []
+            missing_hwids = None
+            if raw_hwids_params:
+                parsed_hwids = []
+                for chunk in raw_hwids_params:
+                    for part in str(chunk).split(","):
+                        h = unquote(part).strip()
+                        if h:
+                            parsed_hwids.append(h)
+                if parsed_hwids:
+                    missing_hwids = parsed_hwids
+
+            os_build_q = (query_params.get("os_build") or [""])[0].strip()
+            metadata_only = (query_params.get("metadata_only") or [""])[0].strip().lower() in ("1", "true", "yes")
+
+            if not model_name and not missing_hwids:
+                self._send_json({"error": "Nedostaje naziv modela u putanji ili parametar 'hwids'."}, 400)
+                return
+
+            pool_mgr = self._get_driver_pool_mgr()
+            try:
+                bundle = pool_mgr.build_bundle_tar(
+                    model=model_name,
+                    missing_hwids=missing_hwids,
+                    allow_stream_plan=True,
+                    os_build=os_build_q,
+                )
+            except Exception as ex:
+                self._send_json({"error": f"Greška pri sklapanju Driver Pool paketa: {ex}"}, 500)
+                return
+
+            if metadata_only:
+                out_meta = dict(bundle)
+                out_meta.pop("bundle_path", None)
+                out_meta.pop("package_entries", None)
+                self._send_json(out_meta, 200)
+                return
+
+            if bundle.get("available") and bundle.get("stream_only"):
+                try:
+                    extra = {
+                        "X-Model-Name": bundle.get("model") or model_name or "pool",
+                        "X-Driver-Pool-Count": str(bundle.get("package_count") or 0),
+                        "X-Driver-Pool-Sources": ",".join(bundle.get("sources") or []),
+                        "X-Driver-Pool-Cache-Hit": "false",
+                        "X-Driver-Pool-Stream": "true",
+                    }
+                    if missing_hwids:
+                        extra["X-Driver-Pool-Filtered"] = "true"
+                    self._stream_packages_tar(
+                        bundle.get("package_entries") or [],
+                        bundle.get("bundle_filename") or "driver_pool_bundle.tar",
+                        extra_headers=extra,
+                    )
+                except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                    pass
+                except Exception as e:
+                    print(f"[ERROR] Greška pri on-the-fly strimovanju Driver Pool bundle-a (GET): {e}", file=sys.stderr)
+                return
+
+            if not bundle.get("available") or not bundle.get("bundle_path") or not os.path.isfile(bundle["bundle_path"]):
+                self._send_json({
+                    "error": f"Driver Pool nema drajvere za model '{model_name or 'N/A'}'.",
+                    "model": model_name,
+                    "unmatched_hwids": bundle.get("unmatched_hwids") or [],
+                }, 404)
+                return
+
+            try:
+                extra = {
+                    "X-Model-Name": bundle.get("model") or model_name or "pool",
+                    "X-Model-SHA256": bundle.get("sha256") or "",
+                    "X-Driver-Pool-Count": str(bundle.get("package_count") or 0),
+                    "X-Driver-Pool-Sources": ",".join(bundle.get("sources") or []),
+                    "X-Driver-Pool-Cache-Hit": "true" if bundle.get("cache_hit") else "false",
+                }
+                if missing_hwids:
+                    extra["X-Driver-Pool-Filtered"] = "true"
+                self._stream_file(
+                    bundle["bundle_path"],
+                    bundle.get("bundle_filename") or "driver_pool_bundle.tar",
+                    content_type="application/x-tar",
+                    extra_headers=extra,
+                )
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                pass
+            except Exception as e:
+                print(f"[ERROR] Greška pri strimovanju Driver Pool bundle-a (GET): {e}", file=sys.stderr)
             return
 
         if path == "/api/drivers/model-pack/status":
@@ -3149,13 +3272,36 @@ class ServisHubHandler(BaseHTTPRequestHandler):
                     payload["timestamp"] = datetime.now().isoformat()
 
                 saved_merged_report = {}
+                eff_sid_for_disk = str(payload.get("install_session_id") or "").strip()
                 try:
-                    json_fp, md_fp, json_fn, md_fn = save_device_report(
-                        clean_id,
-                        payload,
-                        self.config.reports_dir,
-                        out_merged=saved_merged_report,
-                    )
+                    with REPORT_SESSION_LOCK:
+                        existing_session_matches = (
+                            find_existing_session_reports(self.config.reports_dir, eff_sid_for_disk)
+                            if eff_sid_for_disk
+                            else []
+                        )
+                        if existing_session_matches:
+                            # IMP-131: Pronađen kanonski fajl za isti install_session_id —
+                            # spoji podatke i atomski ažuriraj TAJ ISTI fajl (bez kreiranja duplikata).
+                            canon_fn, canon_fp, _, _ = existing_session_matches[0]
+                            base_disk_data = {}
+                            for _, _, m_data, _ in reversed(existing_session_matches):
+                                base_disk_data = merge_session_report_payloads(base_disk_data, m_data) if base_disk_data else dict(m_data)
+                            merged_disk_rep = merge_session_report_payloads(base_disk_data, payload)
+                            merged_disk_rep = finalize_session_report_payload(merged_disk_rep)
+                            _atomic_write_json(canon_fp, merged_disk_rep)
+                            md_fp = canon_fp[:-5] + ".md"
+                            md_fn = canon_fn[:-5] + ".md"
+                            _atomic_write_text(md_fp, generate_markdown_report(merged_disk_rep))
+                            json_fp, json_fn = canon_fp, canon_fn
+                            saved_merged_report = merged_disk_rep
+                        else:
+                            json_fp, md_fp, json_fn, md_fn = save_device_report(
+                                clean_id,
+                                payload,
+                                self.config.reports_dir,
+                                out_merged=saved_merged_report,
+                            )
                 except Exception as e:
                     if is_enospc_error(e) and self.fleet_store and hasattr(self.fleet_store, "_prune_old_disk_logs"):
                         self.fleet_store._prune_old_disk_logs(time.time(), force=True)
@@ -3230,13 +3376,20 @@ class ServisHubHandler(BaseHTTPRequestHandler):
                         existing_rec["autopilot"] = merged_ap
                     if final_report.get("install_session_id"):
                         existing_rec["install_session_id"] = str(final_report["install_session_id"]).strip()
+                    apply_device_ip_update(
+                        existing_rec,
+                        incoming_ip=final_report.get("ip"),
+                        incoming_network=final_report.get("network") if isinstance(final_report.get("network"), dict) else None,
+                        client_ip=self.client_address[0],
+                    )
                     existing_rec.update(diagnostics_contract(final_report))
                     if hasattr(self.fleet_store, "cleanup_duplicate_devices_locked"):
+                        rep_client_ip = "" if is_ignored_loopback_ip(self.client_address[0]) else str(self.client_address[0]).strip()
                         self.fleet_store.cleanup_duplicate_devices_locked(
                             target_key,
                             comp_name=comp_name,
                             serial_num=final_report.get("serial_number", serial_num),
-                            client_ip=self.client_address[0],
+                            client_ip=rep_client_ip,
                             previous_hostname=prev_host,
                         )
 

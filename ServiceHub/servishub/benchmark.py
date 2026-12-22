@@ -40,6 +40,28 @@ def _load_report_json_file(fpath: str) -> Any:
 
 PHASE_KEYS = ("Phase1", "Phase2", "Phase3", "Phase4", "Phase5", "Phase6")
 OUTLIER_DURATION_THRESHOLD_SEC = 14400.0  # 4h: zaglavljene sesije ne kvare prosek/P50/P90 flote
+LEGACY_SESSION_DEDUP_WINDOW_SEC = 600.0   # IMP-131: fallback prozor po (serial_number, dan)
+
+_AGY_STATUS_LABELS = frozenset({
+    "servisiran (agy)",
+    "u dijagnostici (agy)",
+    "kvar (agy)",
+    "čeka delove (agy)",
+    "ceka delove (agy)",
+})
+
+_PLACEHOLDER_SERIALS = frozenset({
+    "",
+    "unknown",
+    "none",
+    "null",
+    "n/a",
+    "na",
+    "to be filled by o.e.m.",
+    "default string",
+    "system serial number",
+    "genericpc",
+})
 
 _GENERIC_MODEL_LABELS = {
     "",
@@ -238,8 +260,114 @@ def extract_device_benchmark(report_data: dict) -> dict:
     }
 
 
+def _is_external_agy_record(rec: Any, filepath: str = "", reports_dir: str = "") -> bool:
+    """
+    IMP-116: Prepoznaje eksterne AGY servisne kartone/foldere (`Servisiran (AGY)`,
+    `U Dijagnostici (AGY)`, `Kvar (AGY)`, podfoldere sa `DEVICE_INFO.json`)
+    koji se izuzimaju iz WIS `total_installations` metrike.
+    """
+    fp_candidates = []
+    if filepath:
+        fp_candidates.append(str(filepath))
+    if isinstance(rec, dict):
+        if rec.get("latest_report_file"):
+            fp_candidates.append(str(rec.get("latest_report_file")))
+        for lbl_key in ("status_label", "status"):
+            lbl_val = str(rec.get(lbl_key) or "").strip().lower()
+            if lbl_val in _AGY_STATUS_LABELS or "(agy)" in lbl_val:
+                return True
+        if str(rec.get("agy_status") or "").strip():
+            return True
+        if isinstance(rec.get("latest_agy_session"), dict) and rec.get("latest_agy_session"):
+            return True
+        if str(rec.get("source") or "").strip().lower() == "agy":
+            return True
+
+    norm_root = os.path.abspath(reports_dir) if reports_dir else ""
+    for fp in fp_candidates:
+        bn = os.path.basename(fp).strip().lower()
+        if bn == "device_info.json":
+            return True
+        try:
+            abs_fp = os.path.abspath(fp)
+            parent = os.path.dirname(abs_fp)
+            if norm_root and parent != norm_root:
+                if os.path.isfile(os.path.join(parent, "DEVICE_INFO.json")):
+                    return True
+                grandparent = os.path.dirname(parent)
+                if grandparent != norm_root and os.path.isfile(os.path.join(grandparent, "DEVICE_INFO.json")):
+                    return True
+            elif not norm_root and parent:
+                # Čak i bez reports_dir konteksta, fajl unutar podfoldera sa DEVICE_INFO.json
+                # (npr. <tag>/sessions/<ts>.json) pripada eksternom AGY folderu
+                if os.path.basename(parent).lower() == "sessions" and os.path.isfile(os.path.join(os.path.dirname(parent), "DEVICE_INFO.json")):
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def _extract_benchmark_serial(rec: dict) -> str:
+    if not isinstance(rec, dict):
+        return ""
+    hw = rec.get("hw") if isinstance(rec.get("hw"), dict) else (rec.get("hardware") if isinstance(rec.get("hardware"), dict) else {})
+    raw = str(
+        rec.get("serial_number")
+        or rec.get("serial")
+        or hw.get("serial")
+        or hw.get("serial_number")
+        or ""
+    ).strip()
+    if raw.lower() in _PLACEHOLDER_SERIALS:
+        return ""
+    return raw.upper()
+
+
+def _extract_benchmark_session_id(rec: dict) -> str:
+    if not isinstance(rec, dict):
+        return ""
+    return str(rec.get("install_session_id") or "").strip()
+
+
+def _ts_to_day_key(ts_score: float, rec: dict) -> str:
+    if isinstance(rec, dict):
+        for k in ("timestamp", "completed_at"):
+            raw = rec.get(k)
+            if isinstance(raw, str):
+                m = re.match(r"^\s*(\d{4}-\d{2}-\d{2})", raw)
+                if m:
+                    return m.group(1)
+                m2 = re.match(r"^\s*(\d{4})(\d{2})(\d{2})_", raw)
+                if m2:
+                    return f"{m2.group(1)}-{m2.group(2)}-{m2.group(3)}"
+    if ts_score and ts_score > 0:
+        try:
+            return datetime.fromtimestamp(ts_score).strftime("%Y-%m-%d")
+        except Exception:
+            pass
+    return ""
+
+
+def _has_full_session_metrics(rec: dict) -> bool:
+    if not isinstance(rec, dict):
+        return False
+    if _safe_float(rec.get("duration_seconds"), 0.0) > 0:
+        return True
+    if _parse_duration_str(rec.get("duration")) > 0:
+        return True
+    if isinstance(rec.get("benchmark"), dict) and rec["benchmark"]:
+        return True
+    if isinstance(rec.get("hwtest"), dict) and rec["hwtest"]:
+        return True
+    if isinstance(rec.get("hw"), dict) and any(v not in (None, "", 0) for v in rec["hw"].values()):
+        return True
+    return False
+
+
 def _is_finished_record(rec: dict) -> bool:
     if not isinstance(rec, dict):
+        return False
+    if _is_external_agy_record(rec):
         return False
     if isinstance(rec.get("benchmark"), dict) or isinstance(rec.get("latest_report"), dict):
         return True
@@ -247,7 +375,7 @@ def _is_finished_record(rec: dict) -> bool:
     if st in ("COMPLETED", "SUCCESS", "OK", "DONE", "NEEDS_ATTENTION", "ERROR", "FAILED", "WARN", "WARNING"):
         return True
     lbl = str(rec.get("status_label") or "")
-    if lbl in ("Zavrseno", "Završeno", "NEEDS_ATTENTION", "Servisiran (AGY)", "Kvar (AGY)"):
+    if lbl in ("Zavrseno", "Završeno", "NEEDS_ATTENTION"):
         return True
     if _safe_float(rec.get("duration_seconds"), 0.0) > 0:
         return True
@@ -374,7 +502,13 @@ def _merge_report_records(
                     continue
                 sub = dict(old_v)
                 for sk, sv in v.items():
-                    if sv not in (None, "", []):
+                    if sk == "phase_durations_sec" and isinstance(sv, dict) and isinstance(sub.get(sk), dict):
+                        ph_merged = dict(sub[sk])
+                        for pk, pv in sv.items():
+                            if pv not in (None, "") and (not isinstance(pv, (int, float)) or pv > 0 or pk not in ph_merged):
+                                ph_merged[pk] = pv
+                        sub[sk] = ph_merged
+                    elif sv not in (None, "", [], {}):
                         sub[sk] = sv
                 merged[k] = sub
             elif v:
@@ -385,6 +519,12 @@ def _merge_report_records(
             merged[k] = new_d if new_d > 0 else old_d
         elif k == "hwtest":
             if v:
+                merged[k] = v
+        elif k == "device_id":
+            if v not in (None, ""):
+                old_did = str(merged.get("device_id") or "")
+                if old_did.upper().startswith("TK-") and not str(v).upper().startswith("TK-"):
+                    continue
                 merged[k] = v
         elif v not in (None, ""):
             merged[k] = v
@@ -426,10 +566,14 @@ def compute_fleet_benchmark_summary(fleet_store: Any = None, reports_dir: Option
         for dev_key, raw_rec in items_snapshot:
             if not isinstance(raw_rec, dict):
                 continue
+            if _is_external_agy_record(raw_rec, str(raw_rec.get("latest_report_file") or ""), reports_dir=reports_dir or ""):
+                continue
             merged = dict(raw_rec.get("latest_report") or {})
             for k, v in raw_rec.items():
                 if k != "latest_report" and (k not in merged or merged[k] in (None, "")):
                     merged[k] = v
+            if _is_external_agy_record(merged, str(raw_rec.get("latest_report_file") or ""), reports_dir=reports_dir or ""):
+                continue
             if not _is_finished_record(merged):
                 continue
             dev_id = sanitize_id(str(merged.get("device_id") or merged.get("computer_name") or dev_key))
@@ -458,7 +602,7 @@ def compute_fleet_benchmark_summary(fleet_store: Any = None, reports_dir: Option
             with os.scandir(norm_reports_dir) as it:
                 for entry in it:
                     fname = entry.name
-                    if not fname.lower().endswith(".json"):
+                    if not fname.lower().endswith(".json") or fname.lower() == "device_info.json":
                         continue
                     try:
                         if not entry.is_file(follow_symlinks=False):
@@ -487,20 +631,6 @@ def compute_fleet_benchmark_summary(fleet_store: Any = None, reports_dir: Option
         if cached_sum is not None and cached_sum[0] == full_fp:
             return copy.deepcopy(cached_sum[1])
 
-    records_by_id: Dict[str, tuple[float, dict]] = {}
-    for _, dev_id, ts_score, merged in fleet_finished_items:
-        records_by_id[dev_id] = _merge_report_records(records_by_id.get(dev_id), ts_score, merged)
-
-    comp_to_dev_id: Dict[str, str] = {}
-    serial_to_dev_id: Dict[str, str] = {}
-    for did, (_, rec) in records_by_id.items():
-        cn = str(rec.get("computer_name") or "").strip().upper()
-        sn = str(rec.get("serial") or rec.get("serial_number") or (rec.get("hw") or {}).get("serial") or "").strip().upper()
-        if cn:
-            comp_to_dev_id[cn] = did
-        if sn:
-            serial_to_dev_id[sn] = did
-
     parsed_reports: List[tuple[str, float, dict]] = []
     if norm_reports_dir and current_files:
         to_parse: List[tuple[str, int, int, float, str]] = []
@@ -522,7 +652,11 @@ def compute_fleet_benchmark_summary(fleet_store: Any = None, reports_dir: Option
         for fname, sz, mtime_ns, mtime_sec, fpath in to_parse:
             try:
                 data = _load_report_json_file(fpath)
-                if isinstance(data, dict) and _is_finished_record(data):
+                if (
+                    isinstance(data, dict)
+                    and not _is_external_agy_record(data, fpath, reports_dir=norm_reports_dir)
+                    and _is_finished_record(data)
+                ):
                     newly_parsed.append((fname, sz, mtime_ns, mtime_sec, data))
                 else:
                     newly_parsed.append((fname, sz, mtime_ns, mtime_sec, None))
@@ -542,35 +676,106 @@ def compute_fleet_benchmark_summary(fleet_store: Any = None, reports_dir: Option
         with _BENCHMARK_CACHE_LOCK:
             _PARSED_REPORTS_CACHE.pop(norm_reports_dir, None)
 
+    # IMP-131: Deduplikacija po install_session_id, uz fallback po (serial_number, dan)
+    # kada je razmak <= 600s za stare/legacy fajlove bez install_session_id.
+    all_candidates: List[tuple[float, str, dict]] = []
+    for _, dev_id, ts_score, merged in fleet_finished_items:
+        all_candidates.append((ts_score, dev_id, merged))
     for fname, mtime, data in parsed_reports:
         try:
+            if _is_external_agy_record(data, os.path.join(norm_reports_dir, fname) if norm_reports_dir else fname, reports_dir=norm_reports_dir):
+                continue
             raw_did = str(data.get("device_id") or "").strip()
-            cn = str(data.get("computer_name") or "").strip().upper()
-            sn = str(data.get("serial") or data.get("serial_number") or (data.get("hw") or {}).get("serial") or "").strip().upper()
-            if raw_did:
-                dev_id = sanitize_id(raw_did)
-            elif sn and sn in serial_to_dev_id:
-                dev_id = serial_to_dev_id[sn]
-            elif cn and cn in comp_to_dev_id:
-                dev_id = comp_to_dev_id[cn]
-            else:
-                dev_id = sanitize_id(str(data.get("computer_name") or fname[:-5]))
-
-            if cn and raw_did:
-                comp_to_dev_id[cn] = dev_id
-                old_comp_key = sanitize_id(cn)
-                if old_comp_key != dev_id and old_comp_key in records_by_id:
-                    old_ts, old_rec = records_by_id.pop(old_comp_key)
-                    records_by_id[dev_id] = _merge_report_records(records_by_id.get(dev_id), old_ts, old_rec)
-            if sn and raw_did:
-                serial_to_dev_id[sn] = dev_id
-
+            default_id = sanitize_id(raw_did or str(data.get("computer_name") or fname[:-5]))
             ts_score = _parse_ts_score(data, mtime)
-            records_by_id[dev_id] = _merge_report_records(records_by_id.get(dev_id), ts_score, data)
+            all_candidates.append((ts_score, default_id, data))
         except Exception:
             continue
 
-    total = len(records_by_id)
+    # Prvo obradi zapise sa install_session_id (kako bi se companion legacy fajlovi bez SID-a
+    # unutar <= 600s za isti (SN, dan) spojili u istu sesiju), zatim hronološki.
+    all_candidates.sort(key=lambda item: (0 if _extract_benchmark_session_id(item[2]) else 1, item[0]))
+
+    session_buckets: Dict[str, tuple[float, str, dict]] = {}
+    sn_day_buckets: Dict[tuple[str, str], List[str]] = {}
+    legacy_dev_id_buckets: Dict[str, List[str]] = {}
+
+    def _merge_into_bucket(bkey: str, ts_val: float, cand_did: str, rec_data: dict) -> None:
+        if bkey in session_buckets:
+            prev_ts, prev_did, prev_rec = session_buckets[bkey]
+            best_ts, merged_rec = _merge_report_records((prev_ts, prev_rec), ts_val, rec_data)
+            # Preferiraj kanonski TK-* device_id za prikaz
+            eff_did = prev_did
+            if str(cand_did).upper().startswith("TK-") and not str(prev_did).upper().startswith("TK-"):
+                eff_did = cand_did
+            elif not eff_did and cand_did:
+                eff_did = cand_did
+            session_buckets[bkey] = (best_ts, eff_did, merged_rec)
+        else:
+            session_buckets[bkey] = (ts_val, cand_did, dict(rec_data))
+
+    for ts_score, default_id, data in all_candidates:
+        sid = _extract_benchmark_session_id(data)
+        sn = _extract_benchmark_serial(data)
+        day_key = _ts_to_day_key(ts_score, data)
+        raw_did = str(data.get("device_id") or "").strip()
+        clean_raw_did = sanitize_id(raw_did) if raw_did else ""
+
+        if sid:
+            bkey = f"sid:{sid.lower()}"
+            _merge_into_bucket(bkey, ts_score, clean_raw_did or default_id, data)
+            if sn and day_key:
+                lst = sn_day_buckets.setdefault((sn, day_key), [])
+                if bkey not in lst:
+                    lst.append(bkey)
+            continue
+
+        # Fallback za stare/legacy fajlove bez install_session_id
+        matched_bkey = None
+        if sn and day_key and (sn, day_key) in sn_day_buckets:
+            best_diff = None
+            for cand_bkey in sn_day_buckets[(sn, day_key)]:
+                b_ts, _, _ = session_buckets[cand_bkey]
+                diff = abs(ts_score - b_ts)
+                if diff <= LEGACY_SESSION_DEDUP_WINDOW_SEC and (best_diff is None or diff < best_diff):
+                    best_diff = diff
+                    matched_bkey = cand_bkey
+
+        if matched_bkey is None:
+            lookup_did = clean_raw_did or default_id
+            for cand_bkey in legacy_dev_id_buckets.get(lookup_did, []):
+                b_ts, _, b_rec = session_buckets[cand_bkey]
+                b_sn = _extract_benchmark_serial(b_rec)
+                if sn and b_sn and sn != b_sn:
+                    continue
+                if (
+                    abs(ts_score - b_ts) <= LEGACY_SESSION_DEDUP_WINDOW_SEC
+                    or not _has_full_session_metrics(data)
+                    or not _has_full_session_metrics(b_rec)
+                ):
+                    matched_bkey = cand_bkey
+                    break
+
+        if matched_bkey is not None:
+            _merge_into_bucket(matched_bkey, ts_score, clean_raw_did or default_id, data)
+            if sn and day_key:
+                lst = sn_day_buckets.setdefault((sn, day_key), [])
+                if matched_bkey not in lst:
+                    lst.append(matched_bkey)
+        else:
+            bkey = f"legacy:{len(session_buckets)}:{clean_raw_did or default_id}"
+            _merge_into_bucket(bkey, ts_score, clean_raw_did or default_id, data)
+            if sn and day_key:
+                sn_day_buckets.setdefault((sn, day_key), []).append(bkey)
+            legacy_dev_id_buckets.setdefault(clean_raw_did or default_id, []).append(bkey)
+
+    sorted_records: List[tuple[str, tuple[float, dict]]] = []
+    for ts_val, eff_did, rec_obj in session_buckets.values():
+        disp_id = sanitize_id(str(rec_obj.get("device_id") or eff_did or rec_obj.get("computer_name") or "UNKNOWN"))
+        sorted_records.append((disp_id, (ts_val, rec_obj)))
+    sorted_records.sort(key=lambda x: x[1][0], reverse=True)
+
+    total = len(sorted_records)
     successful = 0
     durations: List[float] = []
     raw_durations: List[float] = []
@@ -605,7 +810,6 @@ def compute_fleet_benchmark_summary(fleet_store: Any = None, reports_dir: Option
     }
 
     alias_map = _build_model_alias_map()
-    sorted_records = sorted(records_by_id.items(), key=lambda x: x[1][0], reverse=True)
 
     for dev_id, (ts_score, rec) in sorted_records:
         bm = extract_device_benchmark(rec)
