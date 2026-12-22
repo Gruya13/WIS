@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import copy
 import fnmatch
+import functools
 import gc
 import hashlib
 import json
@@ -161,6 +162,7 @@ _IGNORED_HWID_SECTION_SUFFIXES = (
 )
 
 
+@functools.lru_cache(maxsize=131072)
 def is_valid_pool_hwid(hwid: str) -> bool:
     """
     Proverava da li je HWID validan za Driver Pool indeks (IMP-135):
@@ -1601,12 +1603,16 @@ class DriverPoolManager:
             return cleaned
 
         consolidated: Dict[str, str] = {}
+        target_hw_sets: Dict[str, set] = {}
         for hw_l, pid in cleaned.items():
             if pid not in dropped_pids:
                 consolidated[hw_l] = pid
                 continue
             target_pid = redirect_pid[pid]
-            target_hw_set = {str(h).lower() for h in (pkgs[target_pid].get("hwids") or [])}
+            target_hw_set = target_hw_sets.get(target_pid)
+            if target_hw_set is None:
+                target_hw_set = {str(h).lower() for h in (pkgs[target_pid].get("hwids") or [])}
+                target_hw_sets[target_pid] = target_hw_set
             if hw_l in target_hw_set:
                 consolidated[hw_l] = target_pid
             # Zastareli HWID koji više ne postoji ni u novoj verziji istog INF-a biva izbačen
