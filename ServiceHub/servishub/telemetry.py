@@ -2446,18 +2446,22 @@ class FleetStore:
                         final_payload = finalize_session_report_payload(enriched_payload)
                         _atomic_write_json(report_filepath, final_payload)
                         with self.fleet_lock:
-                            self.fleet_devices[dev_id]["latest_report_file"] = report_filepath
-                            self.fleet_devices[dev_id]["latest_report"] = final_payload
-                            self.fleet_devices[dev_id]["_last_report_saved_ts"] = time.time()
+                            dev_rec = self.fleet_devices.get(dev_id)
+                            if isinstance(dev_rec, dict):
+                                dev_rec["latest_report_file"] = report_filepath
+                                dev_rec["latest_report"] = final_payload
+                                dev_rec["_last_report_saved_ts"] = time.time()
             except Exception as e:
                 if is_enospc_error(e):
                     self._prune_old_disk_logs(time.time(), force=True)
                 self._log_disk_error_rate_limited("Neuspeh čuvanja servisnog kartona na disk", e)
         elif not self.reports_dir and not skip_disk_write:
             with self.fleet_lock:
-                self.fleet_devices[dev_id]["latest_report"] = enriched_payload
-                self.fleet_devices[dev_id]["_has_in_memory_report"] = True
-                self.fleet_devices[dev_id]["_last_report_saved_ts"] = time.time()
+                dev_rec = self.fleet_devices.get(dev_id)
+                if isinstance(dev_rec, dict):
+                    dev_rec["latest_report"] = enriched_payload
+                    dev_rec["_has_in_memory_report"] = True
+                    dev_rec["_last_report_saved_ts"] = time.time()
 
         return dev_id
 
