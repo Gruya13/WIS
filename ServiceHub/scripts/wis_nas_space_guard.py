@@ -5,14 +5,16 @@ wis_nas_space_guard.py
 Host skripta za TrueNAS storage higijenu i zaštitu slobodnog prostora (WIS v3.5.4 / ServiceHub v3.7.1).
 
 Funkcionalnosti:
-1. U `NORMAL` režimu (bez čekanja da slobodan prostor padne ispod 12 GB!) čisti siroče
+1. U `NORMAL` režimu (bez čekanja da slobodan prostor padne ispod 25 GB!) čisti siroče
    `.tmp`, `.part`, `.dedup.tmp`, `.harvest.lock` i `.tar.tmp.<pid>` fajlove starije od
    30 minuta (`1800s`) u svim radnim direktorijumima (`TMP_SCAN_DIRS`).
 2. Pre svakog brisanja izvršava host `lsof` proveru kako bi osigurala da `smbd`, `python3`
    ili drugi aktivni proces ne drži fajl otvorenim.
-3. U `LOW_DISK` režimu (`free_gb < 12.0`) dodatno izvršava LRU evikciju najstarijih
-   keširanih `.tar` (i pratećih `.json`) bundle-ova u `BUNDLES_DIR`.
-4. Strogo odbija praćenje simboličkih linkova i path traversal.
+3. U `LOW_DISK` režimu (`free_gb < 25.0`) dodatno izvršava LRU evikciju najstarijih
+   keširanih `.tar` (i pratećih `.json`) bundle-ova u `BUNDLES_DIR` do cilja (`35.0 GB`).
+4. Beleži rezultat svakog pokretanja u `/mnt/TK_NAS/ServiceHub/logs/nas_space_guard.log`
+   uz bezbednu rotaciju pri prelasku 5 MB (sa fallback-om kada log direktorijum ne postoji).
+5. Strogo odbija praćenje simboličkih linkova i path traversal.
 """
 
 from __future__ import annotations
@@ -33,7 +35,9 @@ TMP_SCAN_DIRS: Tuple[str, ...] = (
     "/mnt/TK_NAS/WIS_Cache/bundles",
     "/mnt/TK_NAS/WIS_Cache/drivers_cache",
     "/mnt/TK_NAS/WIS/shared/Drivers/Harvested/Archives",
+    "/mnt/TK_NAS/WIS/shared/Drivers/Harvested/Models",
     "/mnt/TK_NAS/WIS/shared/Drivers/Harvested",
+    "/mnt/TK_NAS/Servis/Drivers/Harvested/Archives",
     "/mnt/TK_NAS/ServiceHub/data",
 )
 
@@ -50,8 +54,12 @@ RELEASE_ROOT_DIRS: Tuple[str, ...] = (
 RELEASE_KEEP_LAST = 3
 
 ORPHAN_MAX_AGE_SEC = 1800  # 30 minuta
-LOW_DISK_THRESHOLD_GB = 12.0
-TARGET_FREE_GB = 16.0
+LOW_DISK_THRESHOLD_GB = 25.0
+TARGET_FREE_GB = 35.0
+
+DEFAULT_LOG_FILE = "/mnt/TK_NAS/ServiceHub/logs/nas_space_guard.log"
+LOG_MAX_BYTES = 5 * 1024 * 1024  # 5 MB
+LOG_BACKUP_COUNT = 3
 
 ORPHAN_SUFFIXES: Tuple[str, ...] = (
     ".tmp",
@@ -567,6 +575,75 @@ def prune_nas_releases(
     }
 
 
+def _rotate_log_if_needed(
+    log_file: str,
+    max_bytes: int = LOG_MAX_BYTES,
+    backup_count: int = LOG_BACKUP_COUNT,
+) -> None:
+    """Bezbedno rotira log fajl kada dostigne ili pređe `max_bytes` (podrazumevano 5 MB)."""
+    if max_bytes <= 0 or not log_file or os.path.islink(log_file) or not os.path.isfile(log_file):
+        return
+    try:
+        if os.path.getsize(log_file) < max_bytes:
+            return
+    except OSError:
+        return
+
+    count = max(1, int(backup_count))
+    for idx in range(count, 0, -1):
+        src = log_file if idx == 1 else f"{log_file}.{idx - 1}"
+        dst = f"{log_file}.{idx}"
+        if os.path.islink(src) or os.path.islink(dst):
+            continue
+        if os.path.exists(src):
+            try:
+                os.replace(src, dst)
+            except OSError:
+                return
+
+
+def append_space_guard_log(
+    res: Dict[str, object],
+    log_file: Optional[str] = DEFAULT_LOG_FILE,
+    max_bytes: int = LOG_MAX_BYTES,
+    backup_count: int = LOG_BACKUP_COUNT,
+) -> bool:
+    """
+    Upisuje jednu strukturisanu liniju rezultata u `log_file` uz rotaciju na `max_bytes`.
+    Ako ciljni direktorijum ne postoji (npr. u lokalnim unit testovima) ili fajl nije
+    upisiv/jeste symlink, bezbedno vraća False bez prekida izvršavanja.
+    """
+    if not log_file:
+        return False
+    log_path = os.path.abspath(str(log_file))
+    log_dir = os.path.dirname(log_path)
+    if not log_dir or os.path.islink(log_dir) or not os.path.isdir(log_dir):
+        return False
+    if os.path.islink(log_path):
+        return False
+
+    try:
+        _rotate_log_if_needed(log_path, max_bytes=max_bytes, backup_count=backup_count)
+        ts_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        freed_mb = round(float(res.get("freed_bytes") or 0) / (1024.0 ** 2), 2)
+        free_before = res.get("free_gb", 0.0)
+        free_after = res.get("free_after_gb", free_before)
+        line = (
+            f"[{ts_str}] mode={res.get('mode')} free_before={free_before}GB "
+            f"free_after={free_after}GB bundles_before={res.get('bundles_before_gb')}GB "
+            f"removed={res.get('removed')} orphan_tmp={res.get('orphan_tmp_removed')} "
+            f"bundles_removed={res.get('bundles_removed')} "
+            f"releases_removed={res.get('releases_removed')} "
+            f"skipped_open={res.get('skipped_open')} freed_mb={freed_mb}MB "
+            f"lsof_ok={res.get('lsof_ok')} dry_run={res.get('dry_run')}\n"
+        )
+        with open(log_path, "a", encoding="utf-8") as lf:
+            lf.write(line)
+        return True
+    except OSError:
+        return False
+
+
 def run_space_guard(
     bundles_dir: str = BUNDLES_DIR,
     tmp_scan_dirs: Sequence[str] = TMP_SCAN_DIRS,
@@ -579,14 +656,15 @@ def run_space_guard(
     disk_usage_fn=shutil.disk_usage,
     release_roots: Sequence[str] = RELEASE_ROOT_DIRS,
     keep_last_releases: int = RELEASE_KEEP_LAST,
+    log_file: Optional[str] = None,
 ) -> Dict[str, object]:
     """
     Glavni prolaz Space Guard-a:
     - Uvek (i u NORMAL režimu) čisti siroče temp/lock fajlove starije od 30 min (`1800s`).
     - Uvek (i u NORMAL režimu) rotira zastarela izdanja u svim NAS `releases/` korenima
       (`keep_last=3` uz `current.json` i `lsof` zaštitu — IMP-110).
-    - Ako je slobodan prostor ispod `low_disk_threshold_gb` (`12 GB`), prelazi u `LOW_DISK`
-      režim i radi LRU evikciju najstarijih bundle fajlova.
+    - Ako je slobodan prostor ispod `low_disk_threshold_gb` (`25 GB`), prelazi u `LOW_DISK`
+      režim i radi LRU evikciju najstarijih bundle fajlova do `target_free_gb` (`35 GB`).
     """
     probe_dir = bundles_dir
     while probe_dir and not os.path.exists(probe_dir):
@@ -641,10 +719,18 @@ def run_space_guard(
     total_removed = int(orphan_res["removed"]) + bundles_evicted + releases_removed
     total_freed = int(orphan_res["freed_bytes"]) + bundles_freed_bytes + releases_freed_bytes
 
-    return {
+    free_after_gb = free_gb
+    try:
+        du_after = disk_usage_fn(probe_dir or "/")
+        free_after_gb = float(du_after.free) / (1024.0 ** 3)
+    except OSError:
+        free_after_gb = free_gb
+
+    res: Dict[str, object] = {
         "timestamp": datetime.now().isoformat(),
         "mode": mode,
         "free_gb": round(free_gb, 2),
+        "free_after_gb": round(free_after_gb, 2),
         "bundles_before_gb": bundles_before_gb,
         "removed": total_removed,
         "orphan_tmp_removed": int(orphan_res["removed"]),
@@ -657,6 +743,9 @@ def run_space_guard(
         "lsof_ok": bool(orphan_res["lsof_ok"]) and bool(releases_res["lsof_ok"]),
         "dry_run": dry_run,
     }
+    if log_file:
+        res["log_written"] = append_space_guard_log(res, log_file=log_file)
+    return res
 
 
 def _resolve_cli_release_roots(cli_roots: Optional[Sequence[str]] = None) -> Tuple[str, ...]:
@@ -683,6 +772,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--orphan-age-sec", type=int, default=ORPHAN_MAX_AGE_SEC)
     parser.add_argument("--release-root", action="append", default=[])
     parser.add_argument("--keep-last-releases", type=int, default=RELEASE_KEEP_LAST)
+    parser.add_argument("--log-file", default=DEFAULT_LOG_FILE)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
 
@@ -696,9 +786,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         dry_run=args.dry_run,
         release_roots=eff_release_roots,
         keep_last_releases=args.keep_last_releases,
+        log_file=args.log_file,
     )
     print(
         f"[SPACE_GUARD] mode={res['mode']}, free={res['free_gb']}GB, "
+        f"free_after={res['free_after_gb']}GB, "
         f"bundles_before={res['bundles_before_gb']}GB, removed={res['removed']}, "
         f"orphan_tmp={res['orphan_tmp_removed']}, releases_removed={res['releases_removed']}, "
         f"skipped_open={res['skipped_open']}"
