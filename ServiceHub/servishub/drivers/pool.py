@@ -1524,6 +1524,7 @@ class DriverPoolManager:
         hwid_map: Dict[str, str],
         idx: Dict[str, Any],
         model_brand: str = "",
+        valid_pkg_cache: Optional[Dict[str, bool]] = None,
     ) -> Dict[str, str]:
         """
         Sažima `hwid_map` jednog manifesta tako da za isti `inf_name` (npr. stara i nova
@@ -1545,10 +1546,18 @@ class DriverPoolManager:
                 if not pmeta:
                     ok_pid = False
                 else:
-                    pdir = os.path.join(self.packages_dir, pid)
-                    if os.path.islink(pdir) or not os.path.isdir(pdir):
-                        ok_pid = False
-                    elif is_blocked_firmware_package(pmeta, pdir):
+                    if valid_pkg_cache is not None and pid in valid_pkg_cache:
+                        base_ok = bool(valid_pkg_cache[pid])
+                    else:
+                        pdir = os.path.join(self.packages_dir, pid)
+                        base_ok = (
+                            not os.path.islink(pdir)
+                            and os.path.isdir(pdir)
+                            and not is_blocked_firmware_package(pmeta, pdir)
+                        )
+                        if valid_pkg_cache is not None:
+                            valid_pkg_cache[pid] = base_ok
+                    if not base_ok:
                         ok_pid = False
                     elif _get_pkg_dch_role(pmeta) != "base":
                         ok_pid = False
@@ -3951,12 +3960,16 @@ class DriverPoolManager:
                         m_dch_fixed += 1
                     else:
                         cleaned_b[hw_norm] = pid
-                cleaned_b = self._consolidate_manifest_hwid_map_locked(cleaned_b, idx, model_brand=model_brand)
+                cleaned_b = self._consolidate_manifest_hwid_map_locked(
+                    cleaned_b, idx, model_brand=model_brand, valid_pkg_cache=valid_pkg_cache
+                )
                 if cleaned_b:
                     new_hwid_map_by_build[bk] = cleaned_b
 
             # E. Konsoliduj duple verzije istog inf_name u hwid_map
-            new_hwid_map = self._consolidate_manifest_hwid_map_locked(new_hwid_map, idx, model_brand=model_brand)
+            new_hwid_map = self._consolidate_manifest_hwid_map_locked(
+                new_hwid_map, idx, model_brand=model_brand, valid_pkg_cache=valid_pkg_cache
+            )
 
             # F. Sastavi sažetu listu jedinstvenih pobedničkih paketa
             new_pkgs: List[str] = []
