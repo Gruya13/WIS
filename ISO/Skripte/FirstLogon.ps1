@@ -37,8 +37,18 @@ foreach ($f in $logFiles) {
 }
 
 function Write-Log([string]$msg, [string]$lvl='INFO', [string]$cmp='FirstLogon') {
+    $safeMsg = if ($null -eq $msg) { '' } else { "$msg" }
+    if ($safeMsg -match '(?i)(Password\s*[:=]\s*)([^\s;,\r\n"''&]+)') {
+        $safeMsg = $safeMsg -replace '(?i)(Password\s*[:=]\s*)([^\s;,\r\n"''&]+)', '$1***MASKIRANO***'
+    }
+    if ($safeMsg -match '(?i)(ClientToken\s*[:=]\s*)([^\s;,\r\n"''&]+)') {
+        $safeMsg = $safeMsg -replace '(?i)(ClientToken\s*[:=]\s*)([^\s;,\r\n"''&]+)', '$1***MASKIRANO***'
+    }
+    if ($safeMsg -match '(?i)(X-ServisHub-Client-Token\s*[:=]\s*)([^\s;,\r\n"'']+)') {
+        $safeMsg = $safeMsg -replace '(?i)(X-ServisHub-Client-Token\s*[:=]\s*)([^\s;,\r\n"'']+)', '$1***MASKIRANO***'
+    }
     $t = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss.fff')
-    $l = ('[{0}] [{1}] [{2}] {3}' -f $t, $lvl, $cmp, $msg)
+    $l = ('[{0}] [{1}] [{2}] {3}' -f $t, $lvl, $cmp, $safeMsg)
     try { [Console]::WriteLine($l) } catch {}
     foreach ($f in $logFiles) {
         try { [System.IO.File]::AppendAllText($f, $l + [Environment]::NewLine, [System.Text.Encoding]::UTF8) } catch {}
@@ -350,6 +360,153 @@ try {
     }
 } catch {
     Write-Log ('Greska tokom Wi-Fi bootstrapa: {0}' -f $_.Exception.Message) 'WARN' 'NetworkBootstrap'
+}
+
+# B2) IMP-125c: Sinhronizacija [ServisHub] ClientToken iz NAS Wifi-Servis.ini u lokalni C:\setup\Wifi-Servis.ini (za starije USB medijume)
+try {
+    $localIniPath = 'C:\setup\Wifi-Servis.ini'
+    $localHasToken = $false
+    $nasHostTok = '192.168.170.254'
+    $nasUserTok = ''
+    $nasPassTok = ''
+    $nasSharePref = ''
+
+    if (Test-Path -LiteralPath $localIniPath -PathType Leaf -ErrorAction SilentlyContinue) {
+        $localIniLines = @(Get-Content -LiteralPath $localIniPath -ErrorAction SilentlyContinue)
+        $curSecTok = ''
+        foreach ($rl in $localIniLines) {
+            $ln = ([string]$rl).Trim()
+            if (-not $ln -or $ln.StartsWith('#') -or $ln.StartsWith(';')) { continue }
+            if ($ln -match '^\[([^\]]+)\]$') {
+                $curSecTok = $matches[1].Trim()
+                continue
+            }
+            if ($curSecTok -ieq 'ServisHub' -and $ln -match '^\s*ClientToken\s*=\s*(.+)$') {
+                $candTok = $matches[1].Trim()
+                if (-not [string]::IsNullOrWhiteSpace($candTok) -and $candTok -notmatch '^(?i)(CHANGE_ME|YOUR_.*|PLACEHOLDER)$') {
+                    $localHasToken = $true
+                }
+            } elseif (($curSecTok -ieq 'NAS' -or $curSecTok -ieq 'Updates') -and $ln -match '^\s*(Host|Ip|Server)\s*=\s*(.+)$') {
+                $hVal = $matches[2].Trim()
+                if (-not [string]::IsNullOrWhiteSpace($hVal)) { $nasHostTok = $hVal }
+            } elseif (($curSecTok -ieq 'NAS' -or $curSecTok -ieq 'Updates') -and $ln -match '^\s*(User|Username)\s*=\s*(.+)$') {
+                $nasUserTok = $matches[2].Trim()
+            } elseif (($curSecTok -ieq 'NAS' -or $curSecTok -ieq 'Updates') -and $ln -match '^\s*Password\s*=\s*(.+)$') {
+                $nasPassTok = $matches[1].Trim()
+            } elseif (($curSecTok -ieq 'NAS' -or $curSecTok -ieq 'Updates') -and $ln -match '^\s*(Share|ProgramiShare)\s*=\s*(.+)$') {
+                $nasSharePref = $matches[2].Trim()
+            }
+        }
+    }
+
+    if (-not $localHasToken) {
+        Write-Log '[IMP-125c] Lokalni C:\setup\Wifi-Servis.ini nema [ServisHub] ClientToken — pokusavam sinhronizaciju sa NAS Wifi-Servis.ini...' 'INFO' 'ClientTokenSync'
+        $shareListTok = @('Servis', 'Programi', 'WIS')
+        if (-not [string]::IsNullOrWhiteSpace($nasSharePref) -and ($shareListTok -notcontains $nasSharePref)) {
+            $shareListTok = @($nasSharePref) + $shareListTok
+        }
+
+        $nasTokenFound = ''
+        $mappedUncForTok = ''
+        try {
+            foreach ($shName in $shareListTok) {
+                $uncRootTok = "\\$nasHostTok\$shName"
+                $candNasInis = @(
+                    (Join-Path $uncRootTok 'Wifi-Servis.ini'),
+                    (Join-Path $uncRootTok 'Skripte\Wifi-Servis.ini')
+                )
+
+                $reachableIni = $candNasInis | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf -ErrorAction SilentlyContinue } | Select-Object -First 1
+                if (-not $reachableIni -and (-not [string]::IsNullOrWhiteSpace($nasUserTok))) {
+                    try {
+                        & net.exe use $uncRootTok /user:$nasUserTok $nasPassTok /persistent:no >$null 2>&1
+                        if ($LASTEXITCODE -eq 0) {
+                            $mappedUncForTok = $uncRootTok
+                            $reachableIni = $candNasInis | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf -ErrorAction SilentlyContinue } | Select-Object -First 1
+                        }
+                    } catch {}
+                }
+
+                if ($reachableIni) {
+                    $nasIniLines = @(Get-Content -LiteralPath $reachableIni -ErrorAction SilentlyContinue)
+                    $inHubNas = $false
+                    foreach ($nrl in $nasIniLines) {
+                        $nln = ([string]$nrl).Trim()
+                        if (-not $nln -or $nln.StartsWith('#') -or $nln.StartsWith(';')) { continue }
+                        if ($nln -match '^\[([^\]]+)\]$') {
+                            $inHubNas = ($matches[1].Trim() -ieq 'ServisHub')
+                            continue
+                        }
+                        if ($inHubNas -and $nln -match '^\s*ClientToken\s*=\s*(.+)$') {
+                            $tokVal = $matches[1].Trim()
+                            if (-not [string]::IsNullOrWhiteSpace($tokVal) -and $tokVal -notmatch '^(?i)(CHANGE_ME|YOUR_.*|PLACEHOLDER)$') {
+                                $nasTokenFound = $tokVal
+                                break
+                            }
+                        }
+                    }
+                    if (-not [string]::IsNullOrWhiteSpace($nasTokenFound)) { break }
+                }
+            }
+        } finally {
+            if (-not [string]::IsNullOrWhiteSpace($mappedUncForTok)) {
+                try { & net.exe use $mappedUncForTok /delete /y >$null 2>&1 } catch {}
+            }
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($nasTokenFound)) {
+            $utf8NoBomTok = New-Object System.Text.UTF8Encoding($false)
+            if (-not (Test-Path -LiteralPath 'C:\setup' -ErrorAction SilentlyContinue)) {
+                New-Item -Path 'C:\setup' -ItemType Directory -Force -ErrorAction SilentlyContinue | Out-Null
+            }
+            $outLines = New-Object System.Collections.Generic.List[string]
+            if (Test-Path -LiteralPath $localIniPath -PathType Leaf -ErrorAction SilentlyContinue) {
+                $existingLines = @(Get-Content -LiteralPath $localIniPath -ErrorAction SilentlyContinue)
+                $inHubLocal = $false
+                $hubSectionSeen = $false
+                $tokenWritten = $false
+                foreach ($el in $existingLines) {
+                    $trimEl = ([string]$el).Trim()
+                    if ($trimEl -match '^\[([^\]]+)\]$') {
+                        if ($inHubLocal -and (-not $tokenWritten)) {
+                            $outLines.Add(('ClientToken={0}' -f $nasTokenFound))
+                            $tokenWritten = $true
+                        }
+                        $inHubLocal = ($matches[1].Trim() -ieq 'ServisHub')
+                        if ($inHubLocal) { $hubSectionSeen = $true }
+                        $outLines.Add([string]$el)
+                        continue
+                    }
+                    if ($inHubLocal -and $trimEl -match '^\s*ClientToken\s*=') {
+                        if (-not $tokenWritten) {
+                            $outLines.Add(('ClientToken={0}' -f $nasTokenFound))
+                            $tokenWritten = $true
+                        }
+                        continue
+                    }
+                    $outLines.Add([string]$el)
+                }
+                if ($inHubLocal -and (-not $tokenWritten)) {
+                    $outLines.Add(('ClientToken={0}' -f $nasTokenFound))
+                    $tokenWritten = $true
+                }
+                if (-not $hubSectionSeen) {
+                    $outLines.Add('')
+                    $outLines.Add('[ServisHub]')
+                    $outLines.Add(('ClientToken={0}' -f $nasTokenFound))
+                }
+            } else {
+                $outLines.Add('[ServisHub]')
+                $outLines.Add(('ClientToken={0}' -f $nasTokenFound))
+            }
+            [System.IO.File]::WriteAllText($localIniPath, (($outLines.ToArray()) -join "`r`n") + "`r`n", $utf8NoBomTok)
+            Write-Log '[IMP-125c] [ServisHub] ClientToken uspesno sinhronizovan iz NAS Wifi-Servis.ini u C:\setup\Wifi-Servis.ini.' 'SUCCESS' 'ClientTokenSync'
+        } else {
+            Write-Log '[IMP-125c] NAS Wifi-Servis.ini sa [ServisHub] ClientToken trenutno nije dostupan — nastavljam bez izmene lokalnog INI fajla.' 'WARN' 'ClientTokenSync'
+        }
+    }
+} catch {
+    Write-Log ('[IMP-125c] Upozorenje pri sinhronizaciji ClientToken-a iz NAS Wifi-Servis.ini: {0}' -f $_.Exception.Message) 'WARN' 'ClientTokenSync'
 }
 
 # C) Kopiranje WIS.UI

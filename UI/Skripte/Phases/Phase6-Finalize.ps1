@@ -201,13 +201,14 @@ try {
             if (Get-Command Invoke-DeltaDriverHarvest -ErrorAction SilentlyContinue) {
                 $harvestDoneP6 = [bool](Invoke-DeltaDriverHarvest -LocalSetupDir $LocalSetupDir)
             }
-            if ((-not $harvestDoneP6) -and (Get-Command Export-ServisHardwareDrivers -ErrorAction SilentlyContinue)) {
-                Export-ServisHardwareDrivers
-                $harvestDoneP6 = $true
-            }
             if ($harvestDoneP6) {
                 foreach ($dfFlag in @((Join-Path $LocalSetupDir "driver-harvest-deferred.flag"), "C:\setup\driver-harvest-deferred.flag")) {
                     if (Test-Path $dfFlag) { Remove-Item -Path $dfFlag -Force -ErrorAction SilentlyContinue }
+                }
+            } else {
+                # IMP-125: Uklonjen legacy fallback izvoz drajvera — ostaje iskljucivo brzi Invoke-DeltaDriverHarvest
+                if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
+                    Write-ServisLog "[IMP-125] Faza 6: Brzi Invoke-DeltaDriverHarvest nije uspeo (mreza, token ili Hub nedostupan) — preskacem legacy izvoz drajvera i nastavljam zavrsetak bez visegigabajtnog prenosa." -Level "WARN" -Component "Phase6"
                 }
             }
         } elseif (-not $harvestReadyP6.Ready -and (Get-Command Write-ServisLog -ErrorAction SilentlyContinue)) {
@@ -922,6 +923,21 @@ try {
 
         if ($forceAntiLeakFail) {
             $antiLeakVerified = $false
+        }
+
+        # IMP-132: Pre zavrsetka/brisanja C:\setup vrati originalnu Location vrednost iz wis-location-prev.txt (ili Deny)
+        try {
+            $locMarkerCand = @(
+                (Join-Path $LocalSetupDir "wis-location-prev.txt"),
+                "C:\setup\wis-location-prev.txt"
+            ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and (Test-Path -LiteralPath $_ -PathType Leaf -ErrorAction SilentlyContinue) } | Select-Object -First 1
+            if ($locMarkerCand -and (Get-Command Restore-WisLocationConsentFromMarker -ErrorAction SilentlyContinue)) {
+                $null = Restore-WisLocationConsentFromMarker -LocalSetupDir $LocalSetupDir
+            }
+        } catch {
+            if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
+                Write-ServisLog "[IMP-132] Upozorenje pri vracanju Location dozvole iz wis-location-prev.txt: $($_.Exception.Message)" -Level "WARN" -Component "Phase6"
+            }
         }
 
         if (-not $hardeningOk) {
