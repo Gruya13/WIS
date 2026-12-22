@@ -819,6 +819,29 @@ Write-Log 'Sprecavanje automatskog otvaranja Start Menija i animacija pri prvom 
 & reg.exe add 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' /v 'EnableFirstLogonAnimation' /t REG_DWORD /d 0 /f >$null 2>&1
 $animExit = $LASTEXITCODE
 $locSubKey = 'Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location'
+$locHklmPsPath = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location'
+# IMP-132: Zabelezi prethodnu vrednost Location ConsentStore pre privremenog postavljanja Value=Allow (WlanGetNetworkBssList u P5)
+$locPrevMarker = Join-Path $SetupDir 'wis-location-prev.txt'
+if (-not (Test-Path -LiteralPath $locPrevMarker -PathType Leaf -ErrorAction SilentlyContinue)) {
+    $prevLocConsentVal = 'Deny'
+    try {
+        if (Test-Path -LiteralPath $locHklmPsPath -ErrorAction SilentlyContinue) {
+            $prevLocObj = Get-ItemProperty -Path $locHklmPsPath -Name 'Value' -ErrorAction SilentlyContinue
+            if ($null -ne $prevLocObj -and -not [string]::IsNullOrWhiteSpace([string]$prevLocObj.Value)) {
+                $prevLocConsentVal = ([string]$prevLocObj.Value).Trim()
+            }
+        }
+    } catch {}
+    try {
+        if (-not (Test-Path -LiteralPath $SetupDir -ErrorAction SilentlyContinue)) {
+            New-Item -Path $SetupDir -ItemType Directory -Force -ErrorAction SilentlyContinue | Out-Null
+        }
+        [System.IO.File]::WriteAllText($locPrevMarker, $prevLocConsentVal, $script:Utf8NoBom)
+        Write-Log ('[IMP-132] Zabelezena prethodna Location ConsentStore vrednost ({0}) u {1} pre privremenog postavljanja Allow.' -f $prevLocConsentVal, $locPrevMarker) 'INFO' 'Registry'
+    } catch {
+        Write-Log ('[IMP-132] Upozorenje pri cuvanju markera {0}: {1}' -f $locPrevMarker, $_.Exception.Message) 'WARN' 'Registry'
+    }
+}
 & reg.exe add "HKLM\$locSubKey" /v 'ShowGlobalPrompts' /t REG_DWORD /d 0 /f >$null 2>&1
 & reg.exe add "HKLM\$locSubKey" /v 'Value' /t REG_SZ /d 'Allow' /f >$null 2>&1
 & reg.exe add "HKLM\$locSubKey\NonPackaged" /v 'Value' /t REG_SZ /d 'Allow' /f >$null 2>&1

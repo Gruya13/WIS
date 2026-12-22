@@ -173,10 +173,10 @@ function Test-WisFirmwareOrCfuInf {
     }
 
     $fwNamePattern = '(?i)(?:^|[\\/])(?:SurfaceUEFI[^\\/]*|SurfaceSAM[^\\/]*|SurfaceME[^\\/]*|SurfaceTouchPadProcessorUpdate[^\\/]*|SurfaceCFUOverHid[^\\/]*|SurfaceStorageFwUpdate[^\\/]*|[^\\/]*FwUpdate[^\\/]*)\.inf(?:_|$)'
-    if (-not [string]::IsNullOrWhiteSpace($InfName) -and ($InfName -match $fwNamePattern -or $InfName -match '(?i)(SurfaceUEFI|SurfaceSAM|SurfaceME|SurfaceTouchPadProcessorUpdate|SurfaceCFUOverHid|SurfaceStorageFwUpdate|FwUpdate)')) {
+    if (-not [string]::IsNullOrWhiteSpace($InfName) -and ($InfName -match $fwNamePattern -or $InfName -match '(?i)(SurfaceUEFI|SurfaceSAM|SurfaceME|SurfaceTouchPadProcessorUpdate|SurfaceCFUOverHid|SurfaceStorageFwUpdate|FwUpdate|PRSpbDrv)')) {
         return $true
     }
-    if (-not [string]::IsNullOrWhiteSpace($InfPath) -and ($InfPath -match '(?i)(SurfaceUEFI|SurfaceSAM|SurfaceME|SurfaceTouchPadProcessorUpdate|SurfaceCFUOverHid|SurfaceStorageFwUpdate|FwUpdate)')) {
+    if (-not [string]::IsNullOrWhiteSpace($InfPath) -and ($InfPath -match '(?i)(SurfaceUEFI|SurfaceSAM|SurfaceME|SurfaceTouchPadProcessorUpdate|SurfaceCFUOverHid|SurfaceStorageFwUpdate|FwUpdate|PRSpbDrv)')) {
         return $true
     }
 
@@ -198,10 +198,13 @@ function Test-WisFirmwareOrCfuInf {
         if ($txt -match '(?i)f2e7dd72-6468-4e36-b6f1-6488f42c1b52') {
             return $true
         }
-        if ($txt -match '(?mi)^\s*CatalogFile[^\r\n=]*=\s*[^\r\n]*(?:SurfaceUEFI|SurfaceSAM|SurfaceME|SurfaceTouchPadProcessorUpdate|SurfaceCFUOverHid|SurfaceStorageFwUpdate|FwUpdate)') {
+        if ($txt -match '(?i)\bUEFI\\RES_') {
             return $true
         }
-        if ($txt -match '(?i)\b(?:SurfaceUEFI|SurfaceSAM|SurfaceME|SurfaceTouchPadProcessorUpdate|SurfaceCFUOverHid|SurfaceStorageFwUpdate)\b') {
+        if ($txt -match '(?mi)^\s*CatalogFile[^\r\n=]*=\s*[^\r\n]*(?:SurfaceUEFI|SurfaceSAM|SurfaceME|SurfaceTouchPadProcessorUpdate|SurfaceCFUOverHid|SurfaceStorageFwUpdate|FwUpdate|PRSpbDrv)') {
+            return $true
+        }
+        if ($txt -match '(?i)\b(?:SurfaceUEFI|SurfaceSAM|SurfaceME|SurfaceTouchPadProcessorUpdate|SurfaceCFUOverHid|SurfaceStorageFwUpdate|PRSpbDrv)\b') {
             return $true
         }
     }
@@ -373,6 +376,264 @@ function Test-IsCumulativeUpdate {
         return $true
     }
     return $false
+}
+
+function Test-WisWuaFirmwareUpdate {
+    <#
+    .SYNOPSIS
+        IMP-134 (Opcija A): Odbacuje WUA Firmware/BIOS/UEFI/TPM/ME stavke (DriverClass='Firmware'
+        ili naslov/opis odgovara System Firmware|BIOS|UEFI|TPM Firmware|ME Firmware|Firmware Update),
+        dok cuva normalne Net/Bluetooth/MEDIA/System drajvere.
+    #>
+    [CmdletBinding()]
+    param(
+        $UpdateItem
+    )
+    if ($null -eq $UpdateItem) { return $false }
+
+    $drvClass = ""
+    try {
+        if ($UpdateItem.PSObject.Properties['DriverClass'] -and $UpdateItem.DriverClass) {
+            $drvClass = ([string]$UpdateItem.DriverClass).Trim()
+        } else {
+            $tmpCls = $UpdateItem.DriverClass
+            if ($tmpCls) { $drvClass = ([string]$tmpCls).Trim() }
+        }
+    } catch {}
+    if (-not [string]::IsNullOrWhiteSpace($drvClass) -and ($drvClass -ieq "Firmware")) {
+        return $true
+    }
+
+    $title = ""
+    try { if ($UpdateItem.Title) { $title = ([string]$UpdateItem.Title).Trim() } } catch {}
+    $desc = ""
+    try {
+        if ($UpdateItem.PSObject.Properties['Description'] -and $UpdateItem.Description) {
+            $desc = ([string]$UpdateItem.Description).Trim()
+        } else {
+            $tmpDesc = $UpdateItem.Description
+            if ($tmpDesc) { $desc = ([string]$tmpDesc).Trim() }
+        }
+    } catch {}
+
+    $fwTextRx = '(?i)(?:\b(?:System Firmware|BIOS|UEFI|TPM Firmware|ME Firmware|Firmware Update)\b|SurfaceUEFI|SurfaceSAM|SurfaceME|SurfaceTouchPadProcessorUpdate|SurfaceCFUOverHid|SurfaceStorageFwUpdate|FwUpdate)'
+    if (-not [string]::IsNullOrWhiteSpace($title) -and ($title -match $fwTextRx)) {
+        return $true
+    }
+    if (-not [string]::IsNullOrWhiteSpace($desc) -and ($desc -match $fwTextRx)) {
+        return $true
+    }
+
+    try {
+        $drvHw = $null
+        if ($UpdateItem.PSObject.Properties['DriverHardwareID']) {
+            $drvHw = $UpdateItem.DriverHardwareID
+        } else {
+            $drvHw = $UpdateItem.DriverHardwareID
+        }
+        if ($drvHw) {
+            foreach ($h in @($drvHw)) {
+                if (([string]$h) -match '(?i)^UEFI\\RES_') {
+                    return $true
+                }
+            }
+        }
+    } catch {}
+
+    try {
+        $bundled = $null
+        if ($UpdateItem.PSObject.Properties['BundledUpdates']) {
+            $bundled = $UpdateItem.BundledUpdates
+        } else {
+            $bundled = $UpdateItem.BundledUpdates
+        }
+        if ($bundled) {
+            foreach ($bu in $bundled) {
+                if (-not $bu) { continue }
+                $bCls = ""
+                try { if ($bu.DriverClass) { $bCls = ([string]$bu.DriverClass).Trim() } } catch {}
+                if ($bCls -ieq "Firmware") { return $true }
+                $bTitle = ""
+                try { if ($bu.Title) { $bTitle = ([string]$bu.Title).Trim() } } catch {}
+                if (-not [string]::IsNullOrWhiteSpace($bTitle) -and ($bTitle -match $fwTextRx)) { return $true }
+                $bDesc = ""
+                try { if ($bu.Description) { $bDesc = ([string]$bu.Description).Trim() } } catch {}
+                if (-not [string]::IsNullOrWhiteSpace($bDesc) -and ($bDesc -match $fwTextRx)) { return $true }
+            }
+        }
+    } catch {}
+
+    return $false
+}
+
+function Test-WisWuaDriverMatchesTargetHwids {
+    <#
+    .SYNOPSIS
+        IMP-119: Proverava da li bar jedan DriverHardwareID WUA drajvera pripada listi
+        nedostajucih/need-only HWID-ova (izbegava skidanje vec instaliranih drajvera i 0x80240016).
+    #>
+    [CmdletBinding()]
+    param(
+        $UpdateItem,
+        [string[]]$TargetHwids = @()
+    )
+    if ($null -eq $UpdateItem) { return $false }
+
+    $targetExact = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $targetBase = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($th in @($TargetHwids)) {
+        if ([string]::IsNullOrWhiteSpace([string]$th)) { continue }
+        $tu = ([string]$th).Trim().ToUpperInvariant()
+        [void]$targetExact.Add($tu)
+        [void]$targetBase.Add(($tu -replace '&REV_[0-9A-F]+', ''))
+    }
+    if ($targetExact.Count -eq 0) { return $false }
+
+    $itemHwids = [System.Collections.Generic.List[string]]::new()
+    try {
+        $drvHw = $null
+        if ($UpdateItem.PSObject.Properties['DriverHardwareID']) {
+            $drvHw = $UpdateItem.DriverHardwareID
+        } else {
+            $drvHw = $UpdateItem.DriverHardwareID
+        }
+        if ($drvHw) {
+            foreach ($h in @($drvHw)) {
+                $hs = ([string]$h).Trim()
+                if (-not [string]::IsNullOrWhiteSpace($hs) -and -not $itemHwids.Contains($hs)) {
+                    [void]$itemHwids.Add($hs)
+                }
+            }
+        }
+    } catch {}
+
+    if ($itemHwids.Count -eq 0) {
+        try {
+            $bundled = $null
+            if ($UpdateItem.PSObject.Properties['BundledUpdates']) {
+                $bundled = $UpdateItem.BundledUpdates
+            } else {
+                $bundled = $UpdateItem.BundledUpdates
+            }
+            if ($bundled) {
+                foreach ($bu in $bundled) {
+                    if (-not $bu) { continue }
+                    $bHw = $null
+                    try { $bHw = $bu.DriverHardwareID } catch {}
+                    if ($bHw) {
+                        foreach ($h in @($bHw)) {
+                            $hs = ([string]$h).Trim()
+                            if (-not [string]::IsNullOrWhiteSpace($hs) -and -not $itemHwids.Contains($hs)) {
+                                [void]$itemHwids.Add($hs)
+                            }
+                        }
+                    }
+                }
+            }
+        } catch {}
+    }
+
+    if ($itemHwids.Count -eq 0) { return $false }
+
+    foreach ($ih in $itemHwids) {
+        $iu = $ih.ToUpperInvariant()
+        if ($targetExact.Contains($iu)) { return $true }
+        $iuBase = $iu -replace '&REV_[0-9A-F]+', ''
+        if ($targetBase.Contains($iuBase)) { return $true }
+
+        $itemSubsys = ""
+        if ($iuBase -match '(&SUBSYS_[0-9A-F]{8})') {
+            $itemSubsys = $matches[1]
+        }
+        if ($iuBase -match '^((?:PCI|USB)\\(?:VEN|VID)_[0-9A-F]{4}&(?:DEV|PID)_[0-9A-F]{4})') {
+            $venDev = $matches[1]
+            foreach ($tb in $targetBase) {
+                if (-not $tb.StartsWith($venDev, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    continue
+                }
+                if (-not [string]::IsNullOrWhiteSpace($itemSubsys)) {
+                    if ($tb -match '(&SUBSYS_[0-9A-F]{8})') {
+                        if ($matches[1].Equals($itemSubsys, [System.StringComparison]::OrdinalIgnoreCase)) {
+                            return $true
+                        }
+                    } else {
+                        return $true
+                    }
+                } else {
+                    return $true
+                }
+            }
+        }
+    }
+
+    return $false
+}
+
+function Restore-WisLocationConsentFromMarker {
+    <#
+    .SYNOPSIS
+        IMP-132: Vraca originalnu vrednost HKLM Location ConsentStore (Value)
+        zabelezenu u C:\setup\wis-location-prev.txt (ili 'Deny' ako nije postojala) i brise marker.
+    #>
+    [CmdletBinding()]
+    param(
+        [string]$LocalSetupDir = "C:\setup"
+    )
+
+    $markerCandidates = @(
+        (Join-Path $LocalSetupDir "wis-location-prev.txt"),
+        "C:\setup\wis-location-prev.txt"
+    ) | Select-Object -Unique
+
+    $markerPath = $markerCandidates | Where-Object {
+        -not [string]::IsNullOrWhiteSpace($_) -and (Test-Path -LiteralPath $_ -PathType Leaf -ErrorAction SilentlyContinue)
+    } | Select-Object -First 1
+
+    if (-not $markerPath) {
+        return $false
+    }
+
+    $restoreVal = "Deny"
+    try {
+        $rawPrev = [System.IO.File]::ReadAllText($markerPath, [System.Text.Encoding]::UTF8).Trim()
+        if ($rawPrev -ieq "Allow") {
+            $restoreVal = "Allow"
+        } elseif ($rawPrev -ieq "Deny" -or [string]::IsNullOrWhiteSpace($rawPrev) -or $rawPrev -ieq "NONE" -or $rawPrev -ieq "MISSING") {
+            $restoreVal = "Deny"
+        } else {
+            $restoreVal = $rawPrev
+        }
+    } catch {
+        $restoreVal = "Deny"
+    }
+
+    $locRegPath = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location'
+    $locNonPkgRegPath = "$locRegPath\NonPackaged"
+    try {
+        if (-not (Test-Path -LiteralPath $locRegPath -ErrorAction SilentlyContinue)) {
+            New-Item -Path $locRegPath -Force -ErrorAction Stop | Out-Null
+        }
+        Set-ItemProperty -Path $locRegPath -Name 'Value' -Value $restoreVal -Type String -Force -ErrorAction Stop
+        if (Test-Path -LiteralPath $locNonPkgRegPath -ErrorAction SilentlyContinue) {
+            Set-ItemProperty -Path $locNonPkgRegPath -Name 'Value' -Value $restoreVal -Type String -Force -ErrorAction SilentlyContinue
+        }
+        if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
+            Write-ServisLog "[IMP-132] Vracena originalna Location ConsentStore vrednost: Value='$restoreVal' (location + NonPackaged, iz $markerPath)." -Level "INFO" -Component "Security"
+        }
+    } catch {
+        if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
+            Write-ServisLog "[IMP-132] Upozorenje pri vracanju Location ConsentStore vrednosti: $($_.Exception.Message)" -Level "WARN" -Component "Security"
+        }
+        return $false
+    } finally {
+        foreach ($mp in $markerCandidates) {
+            if ($mp -and (Test-Path -LiteralPath $mp -PathType Leaf -ErrorAction SilentlyContinue)) {
+                Remove-Item -LiteralPath $mp -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    return $true
 }
 
 function Start-AppWorker {
@@ -910,7 +1171,7 @@ function Get-WisDevicesNeedingOemDrivers {
                 $isKeyInboxMatch = $false
                 $matchTag = ""
 
-                if ($effClass -ieq "Display" -and ($devId -match '^(?i)(PCI|ACPI|DISPLAY)\\')) {
+                if (($effClass -ieq "Display" -or $infNameLow -eq "basicdisplay.inf") -and ($devId -match '^(?i)(PCI|ACPI|DISPLAY)\\')) {
                     $isKeyInboxMatch = $true
                     $matchTag = "Display"
                 } elseif (($effClass -ieq "MEDIA" -or $effClass -ieq "Audio") -and ($devId -match '^(?i)(PCI|HDAUDIO|INTELAUDIO|ACPI)\\')) {
@@ -1110,6 +1371,65 @@ function Invoke-DriverPoolBundleInstall {
         return $false
     }
 
+    $safeLbl = if ([string]::IsNullOrWhiteSpace($CleanModel)) { "PoolHardware" } else { $CleanModel }
+
+    # IMP-117: Prikupi ciljane Need-Only HWID-ove (Get-WisDevicesNeedingOemDrivers uklj. PCI basicdisplay.inf + spojeno sa -MissingHwids)
+    $needOnlySet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($mh in $missItems) {
+        $mhs = ([string]$mh).Trim()
+        if (-not [string]::IsNullOrWhiteSpace($mhs)) { [void]$needOnlySet.Add($mhs) }
+    }
+    try {
+        if (Get-Command Get-WisDevicesNeedingOemDrivers -ErrorAction SilentlyContinue) {
+            $neededOemDevs = @(Get-WisDevicesNeedingOemDrivers)
+            foreach ($nd in $neededOemDevs) {
+                if (-not $nd -or -not $nd.HardwareID) { continue }
+                foreach ($nh in @($nd.HardwareID)) {
+                    $nhs = ([string]$nh).Trim()
+                    if (-not [string]::IsNullOrWhiteSpace($nhs)) { [void]$needOnlySet.Add($nhs) }
+                }
+            }
+        }
+    } catch {}
+    try {
+        if (Get-Command Get-WisProblematicDevicesForStaging -ErrorAction SilentlyContinue) {
+            $basicGpuDevs = @(Get-WisProblematicDevicesForStaging)
+            foreach ($bd in $basicGpuDevs) {
+                if (-not $bd -or -not $bd.HardwareID) { continue }
+                foreach ($bh in @($bd.HardwareID)) {
+                    $bhs = ([string]$bh).Trim()
+                    if (-not [string]::IsNullOrWhiteSpace($bhs)) { [void]$needOnlySet.Add($bhs) }
+                }
+            }
+        }
+    } catch {}
+    $needOnlyHwids = @($needOnlySet)
+
+    if ($needOnlyHwids.Count -eq 0) {
+        if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
+            Write-ServisLog "[IMP-117] Invoke-DriverPoolBundleInstall ($safeLbl): Device Manager je cist i GPU ima OEM/WHQL drajver (0 ciljnih HWID-ova) — preskacem preuzimanje i pnputil petlju za 0s." -Level "INFO" -Component "NAS"
+        }
+        return $true
+    }
+
+    # IMP-126: Kada je prosledjen -MissingHwids (ciljani P2/P5 oporavak), salji ISKLJUCIVO missing_hwids (mikro-bundle)
+    # bez AllHwids i spreci duplo skidanje punog model bundle-a u istoj sesiji.
+    $isTargetedMicroBundle = ($missItems.Count -gt 0)
+    $requestMissItems = if ($isTargetedMicroBundle) { $missItems } else { $needOnlyHwids }
+    if ($isTargetedMicroBundle) {
+        $allItems = @()
+    } else {
+        if (-not $Global:WisDriverPoolFullDownloadedModels) {
+            $Global:WisDriverPoolFullDownloadedModels = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        }
+        if ($Global:WisDriverPoolFullDownloadedModels.Contains($safeLbl)) {
+            if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
+                Write-ServisLog "[IMP-126] Invoke-DriverPoolBundleInstall ($safeLbl): Puni bundle za ovaj model je vec preuzet u ovoj sesiji — preskacem duplo skidanje." -Level "INFO" -Component "NAS"
+            }
+            return $false
+        }
+    }
+
     $effectiveSku = $SystemSku
     if ([string]::IsNullOrWhiteSpace($effectiveSku)) {
         try {
@@ -1121,9 +1441,18 @@ function Invoke-DriverPoolBundleInstall {
     }
 
     $bundleUrl = "$baseUrl/api/drivers/pool/bundle"
-    $safeLbl = if ([string]::IsNullOrWhiteSpace($CleanModel)) { "PoolHardware" } else { $CleanModel }
+    if ($requestMissItems.Count -gt 0) {
+        $queryHwids = @($requestMissItems | Select-Object -First 25 | ForEach-Object { [Uri]::EscapeDataString([string]$_) })
+        $hwidsQueryVal = ($queryHwids -join ",")
+        if ($hwidsQueryVal.Length -le 1800) {
+            $bundleUrl = "$bundleUrl`?hwids=$hwidsQueryVal"
+        }
+        if ($isTargetedMicroBundle -and (Get-Command Write-ServisLog -ErrorAction SilentlyContinue)) {
+            Write-ServisLog "[IMP-126] Invoke-DriverPoolBundleInstall ($safeLbl): Ciljani mikro-bundle zahtev sa $($requestMissItems.Count) missing_hwids (bez punog bundle-a)." -Level "INFO" -Component "NAS"
+        }
+    }
 
-    $missArrJson = "[" + ((@($missItems | ForEach-Object { ConvertTo-Json -InputObject ([string]$_) -Compress })) -join ",") + "]"
+    $missArrJson = "[" + ((@($requestMissItems | ForEach-Object { ConvertTo-Json -InputObject ([string]$_) -Compress })) -join ",") + "]"
     $allArrJson = "[" + ((@($allItems | ForEach-Object { ConvertTo-Json -InputObject ([string]$_) -Compress })) -join ",") + "]"
     $bodyObj = [ordered]@{
         model         = $CleanModel
@@ -1230,7 +1559,17 @@ function Invoke-DriverPoolBundleInstall {
             Write-ServisLog "Preuzet jedinstveni Driver Pool bundle za $safeLbl (${mbPool} MB). Pokrecem instalaciju..." -Level "STEP" -Component "NAS"
         }
 
-        $okInst = Install-DriverTarArchive -TarPath $localTar -CleanModel $safeLbl -ExtractRoot $localTemp -SourceLabel "ServiceHub Driver Pool"
+        if (-not $isTargetedMicroBundle -and $Global:WisDriverPoolFullDownloadedModels) {
+            [void]$Global:WisDriverPoolFullDownloadedModels.Add($safeLbl)
+        }
+        if ($needOnlyHwids.Count -eq 0) {
+            if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
+                Write-ServisLog "[IMP-117] Invoke-DriverPoolBundleInstall ($safeLbl): Device Manager je cist i GPU ima OEM/WHQL drajver — preskacem pnputil petlju za 0s." -Level "INFO" -Component "NAS"
+            }
+            return $true
+        }
+
+        $okInst = Install-DriverTarArchive -TarPath $localTar -CleanModel $safeLbl -ExtractRoot $localTemp -SourceLabel "ServiceHub Driver Pool" -TargetHwids $needOnlyHwids
         return [bool]$okInst
     } catch {
         $httpCode = 0
@@ -4137,34 +4476,10 @@ function Export-ServisHardwareDrivers {
                 }
             }
 
-            # Fallback SMB kopija po folderima u Models\<cleanModel> samo ako .tar nije uspeo ili u NetOnly rezimu
-            if ($smbReady -and (-not $tarStoredOnSmb -or $effectiveHarvestMode -eq "NetOnly")) {
-                if (-not (Test-Path $nasModelDest -ErrorAction SilentlyContinue)) {
-                    New-Item -Path $nasModelDest -ItemType Directory -Force -ErrorAction Stop | Out-Null
-                }
-
-                $copiedDirs = @{}
-                foreach ($inf in $targetInfFiles) {
-                    $srcFolder = $inf.DirectoryName
-                    if (-not $copiedDirs.ContainsKey($srcFolder)) {
-                        $copiedDirs[$srcFolder] = $true
-                        $folderName = $inf.Directory.Name
-                        $destFolder = Join-Path $nasModelDest $folderName
-                        if (-not (Test-Path $destFolder -ErrorAction SilentlyContinue)) {
-                            New-Item -Path $destFolder -ItemType Directory -Force -ErrorAction Stop | Out-Null
-                            Copy-Item -Path "$srcFolder\*" -Destination $destFolder -Recurse -Force -ErrorAction Stop
-                        }
-                        $copiedFolders++
-                    }
-                }
-
-                if ($copiedFolders -gt 0) {
-                    if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
-                        Write-ServisLog "[SUCCESS] Hardverski drajveri uspesno izvezeni na NAS za model: $cleanModel ($copiedFolders paketa u $nasModelDest; mrezni: $copiedNetFolders paketa)." -Level "SUCCESS" -Component "DriverHarvest"
-                    }
-                    if (Get-Command Show-ServisDashboard -ErrorAction SilentlyContinue) {
-                        Show-ServisDashboard -LiveStatus "[OK] Drajveri za $cleanModel uspesno izvezeni na NAS ($copiedFolders paketa)"
-                    }
+            # IMP-125b: Uklonjen tihi legacy Copy-Item -Recurse fallback u Models\<cleanModel> kada SMB/tar pukne
+            if ($smbReady -and (-not $tarStoredOnSmb)) {
+                if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
+                    Write-ServisLog "[IMP-125b] Export-ServisHardwareDrivers ($cleanModel): SMB/tar arhiviranje nije uspelo — preskacem legacy Copy-Item fallback u Models\ radi ustede prostora na NAS-u." -Level "WARN" -Component "DriverHarvest"
                 }
             }
         } catch {
@@ -4432,6 +4747,13 @@ function Invoke-WindowsUpdatePhase {
             $PendingUpdates = [System.Collections.Generic.List[object]]::new()
             for ($k = 0; $k -lt $rawTotal; $k++) {
                 $item = $SearchResult.Updates.Item($k)
+                # IMP-134 (Opcija A): Stroga blokada WUA Firmware/BIOS/UEFI/TPM/ME stavki
+                if (Test-WisWuaFirmwareUpdate -UpdateItem $item) {
+                    if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
+                        Write-ServisLog "[FIRMWARE_BLOCK] [IMP-134] Invoke-WindowsUpdatePhase: Blokirana WUA Firmware stavka: $($item.Title)" -Level "WARN" -Component "Phase2"
+                    }
+                    continue
+                }
                 $isDrv = Test-IsDriverUpdate -UpdateItem $item
                 $isCum = Test-IsCumulativeUpdate -UpdateItem $item
 
@@ -5245,7 +5567,21 @@ function Invoke-Phase2Drivers {
             $uSearcher = $uSession.CreateUpdateSearcher()
             $uSearcher.ServerSelection = 2
             $searchResult = $uSearcher.Search("IsInstalled=0 and Type='Driver'")
-            $driverUpdates = $searchResult.Updates
+            $rawDriverUpdates = $searchResult.Updates
+            $driverUpdates = [System.Collections.Generic.List[object]]::new()
+            if ($rawDriverUpdates -and $rawDriverUpdates.Count -gt 0) {
+                for ($fwIdx = 0; $fwIdx -lt $rawDriverUpdates.Count; $fwIdx++) {
+                    $candDrv = $rawDriverUpdates.Item($fwIdx)
+                    # IMP-134 (Opcija A): Stroga blokada WUA Firmware/BIOS/UEFI/TPM/ME stavki u P2.WuDrivers
+                    if (Test-WisWuaFirmwareUpdate -UpdateItem $candDrv) {
+                        if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
+                            Write-ServisLog "[FIRMWARE_BLOCK] [IMP-134] P2.WuDrivers: Blokirana WUA Firmware stavka: $($candDrv.Title)" -Level "WARN" -Component "WinUpdate"
+                        }
+                        continue
+                    }
+                    [void]$driverUpdates.Add($candDrv)
+                }
+            }
 
             if ($driverUpdates -and $driverUpdates.Count -gt 0) {
                 $totalDrv = $driverUpdates.Count
@@ -5255,7 +5591,7 @@ function Invoke-Phase2Drivers {
 
                 $batchDlColl = New-Object -ComObject Microsoft.Update.UpdateColl
                 for ($bIdx = 0; $bIdx -lt $totalDrv; $bIdx++) {
-                    $bDrv = $driverUpdates.Item($bIdx)
+                    $bDrv = $driverUpdates[$bIdx]
                     if (-not $bDrv.EulaAccepted) {
                         try { $bDrv.AcceptEula() } catch {}
                     }
@@ -5307,7 +5643,7 @@ function Invoke-Phase2Drivers {
                     $consecutiveNotAllowed = 0
                     $consecutivePnpTimeout = 0
                     for ($dIdx = 0; $dIdx -lt $totalDrv; $dIdx++) {
-                        $drv = $driverUpdates.Item($dIdx)
+                        $drv = $driverUpdates[$dIdx]
                         $drvNum = $dIdx + 1
 
                         $drvPct = [math]::Min(94, 80 + [math]::Round(($dIdx / $totalDrv) * 14))
@@ -5756,6 +6092,13 @@ function Invoke-BackgroundWindowsUpdateWorker {
         $cycleDriverCount = 0
         for ($i = 0; $i -lt $rawCount; $i++) {
             $u = $searchResult.Updates.Item($i)
+            # IMP-134 (Opcija A): Stroga blokada WUA Firmware/BIOS/UEFI/TPM/ME stavki u pozadinskom WU radniku
+            if (Test-WisWuaFirmwareUpdate -UpdateItem $u) {
+                if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
+                    Write-ServisLog "[FIRMWARE_BLOCK] [IMP-134] Invoke-BackgroundWindowsUpdateWorker: Blokirana WUA Firmware stavka: $($u.Title)" -Level "WARN" -Component "BgWinUpdate"
+                }
+                continue
+            }
             $isDrv = [bool](Test-IsDriverUpdate -UpdateItem $u)
             $isCum = [bool](Test-IsCumulativeUpdate -UpdateItem $u)
 
@@ -6067,6 +6410,35 @@ function Invoke-WindowsUpdateSecondPass {
     } catch { $isMuRegistered = $false }
 
     # 2. Pretraga WUA kataloga unutar asinhronog Start-Job sa 120s watchdog timeout-om (IMP-16)
+    # IMP-119b: Kada je Device Manager cist, trazi ISKLJUCIVO Type='Software' (bez Type='Driver')
+    $dmCleanP6 = $false
+    try {
+        if (Get-Command Test-WisDeviceManagerClean -ErrorAction SilentlyContinue) {
+            $dmCheckP6 = Test-WisDeviceManagerClean
+            if ($dmCheckP6 -and [bool]$dmCheckP6.Clean) {
+                $dmCleanP6 = $true
+            }
+        } else {
+            $errDevsP6 = @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object {
+                $_.ConfigManagerErrorCode -and $_.ConfigManagerErrorCode -notin @(0, 14, 22, 45) -and
+                $_.PNPClass -notin @('Printer', 'PrintQueue', 'SoftwareDevice') -and
+                $_.DeviceID -notmatch '^(ROOT|SWD)\\'
+            })
+            $dmCleanP6 = ($errDevsP6.Count -eq 0)
+        }
+    } catch {
+        $dmCleanP6 = $false
+    }
+
+    $wuSearchCriteria = if ($dmCleanP6) {
+        "IsInstalled=0 and Type='Software'"
+    } else {
+        "IsInstalled=0 and IsHidden=0"
+    }
+    if ($dmCleanP6 -and (Get-Command Write-ServisLog -ErrorAction SilentlyContinue)) {
+        Write-ServisLog "[IMP-119b] Invoke-WindowsUpdateSecondPass: Device Manager je cist — pretrazujem iskljucivo softverske zakrpe ($wuSearchCriteria), bez Type='Driver'." -Level "INFO" -Component "Update"
+    }
+
     $UpdateSession = $null
     $UpdatesToInstall = $null
     $searchTimeoutSec = 120
@@ -6079,13 +6451,14 @@ function Invoke-WindowsUpdateSecondPass {
     $searchJob = $null
     try {
         $searchJob = Start-Job -ScriptBlock {
-            param([string]$muSvcId, [bool]$isMuReg)
+            param([string]$muSvcId, [bool]$isMuReg, [string]$searchCriteria)
             $out = [ordered]@{
                 RawCount = 0
                 Items    = @()
                 Error    = ""
             }
             try {
+                $effCriteria = if (-not [string]::IsNullOrWhiteSpace($searchCriteria)) { $searchCriteria } else { "IsInstalled=0 and IsHidden=0" }
                 $sess = New-Object -ComObject Microsoft.Update.Session
                 $searcher = $sess.CreateUpdateSearcher()
                 $searcher.Online = $true
@@ -6097,14 +6470,14 @@ function Invoke-WindowsUpdateSecondPass {
                     } else {
                         $searcher.ServerSelection = 2
                     }
-                    $sr = $searcher.Search("IsInstalled=0 and IsHidden=0")
+                    $sr = $searcher.Search($effCriteria)
                 } catch {
                     try {
                         $searcher.ServerSelection = 2
-                        $sr = $searcher.Search("IsInstalled=0 and IsHidden=0")
+                        $sr = $searcher.Search($effCriteria)
                     } catch {
                         $searcher.ServerSelection = 0
-                        $sr = $searcher.Search("IsInstalled=0 and IsHidden=0")
+                        $sr = $searcher.Search($effCriteria)
                     }
                 }
                 if ($sr -and $sr.Updates) {
@@ -6121,10 +6494,16 @@ function Invoke-WindowsUpdateSecondPass {
                                 }
                             }
                         }
+                        $uDrvClass = ""
+                        try { if ($u.DriverClass) { $uDrvClass = [string]$u.DriverClass } } catch {}
+                        $uDesc = ""
+                        try { if ($u.Description) { $uDesc = [string]$u.Description } } catch {}
                         $itemsList += [ordered]@{
-                            Title      = [string]$u.Title
-                            Type       = [int]$u.Type
-                            Categories = @($cats)
+                            Title       = [string]$u.Title
+                            Description = $uDesc
+                            DriverClass = $uDrvClass
+                            Type        = [int]$u.Type
+                            Categories  = @($cats)
                         }
                     }
                     $out.Items = @($itemsList)
@@ -6133,7 +6512,7 @@ function Invoke-WindowsUpdateSecondPass {
                 $out.Error = $_.Exception.Message
             }
             return ($out | ConvertTo-Json -Depth 5 -Compress)
-        } -ArgumentList $muServiceId, $isMuRegistered
+        } -ArgumentList $muServiceId, $isMuRegistered, $wuSearchCriteria
     } catch {
         $searchErr = $_.Exception.Message
     }
@@ -6258,8 +6637,22 @@ function Invoke-WindowsUpdateSecondPass {
 
     $updateTitles = @()
     foreach ($u in $rawSearchItems) {
+        # IMP-134 (Opcija A): Stroga blokada WUA Firmware/BIOS/UEFI/TPM/ME stavki u P6 drugom prolazu
+        if (Test-WisWuaFirmwareUpdate -UpdateItem $u) {
+            if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
+                Write-ServisLog "[FIRMWARE_BLOCK] [IMP-134] Invoke-WindowsUpdateSecondPass: Blokirana WUA Firmware stavka: $($u.Title)" -Level "WARN" -Component "Update"
+            }
+            continue
+        }
         $isDrv = Test-IsDriverUpdate -UpdateItem $u
         $isCum = Test-IsCumulativeUpdate -UpdateItem $u
+
+        if ($dmCleanP6 -and ($u.Type -eq 2 -or $isDrv)) {
+            if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
+                Write-ServisLog "[IMP-119b] Invoke-WindowsUpdateSecondPass: Preskacem WUA drajver '$($u.Title)' jer je Device Manager cist." -Level "DEBUG" -Component "Update"
+            }
+            continue
+        }
 
         $includeItem = $false
         if ($wuMode -eq "DriversOnly") {
@@ -6318,7 +6711,7 @@ function Invoke-WindowsUpdateSecondPass {
     $job = $null
     try {
         $job = Start-Job -ScriptBlock {
-            param([string]$titlesJson, [string]$muSvcId, [bool]$useMu)
+            param([string]$titlesJson, [string]$muSvcId, [bool]$useMu, [string]$searchCriteria)
             try {
                 $titles = @()
                 if (-not [string]::IsNullOrWhiteSpace($titlesJson)) {
@@ -6331,6 +6724,7 @@ function Invoke-WindowsUpdateSecondPass {
                         $titles = @()
                     }
                 }
+                $effCriteria = if (-not [string]::IsNullOrWhiteSpace($searchCriteria)) { $searchCriteria } else { "IsInstalled=0 and IsHidden=0" }
                 $session = New-Object -ComObject Microsoft.Update.Session
                 $searcher = $session.CreateUpdateSearcher()
                 $searcher.Online = $true
@@ -6341,17 +6735,26 @@ function Invoke-WindowsUpdateSecondPass {
                     $searcher.ServerSelection = 2
                 }
                 try {
-                    $res = $searcher.Search("IsInstalled=0 and IsHidden=0")
+                    $res = $searcher.Search($effCriteria)
                 } catch {
                     $searcher.ServerSelection = 0
-                    $res = $searcher.Search("IsInstalled=0 and IsHidden=0")
+                    $res = $searcher.Search($effCriteria)
                 }
                 if (-not $res -or -not $res.Updates -or $res.Updates.Count -eq 0) {
                     return @{ Success = $true; Installed = 0; FailedCount = 0; Reboot = $false }
                 }
+                $fwJobRx = '(?i)(?:\b(?:System Firmware|BIOS|UEFI|TPM Firmware|ME Firmware|Firmware Update)\b|SurfaceUEFI|SurfaceSAM|SurfaceME|SurfaceTouchPadProcessorUpdate|SurfaceCFUOverHid|SurfaceStorageFwUpdate|FwUpdate)'
                 $coll = New-Object -ComObject Microsoft.Update.UpdateColl
                 for ($j = 0; $j -lt $res.Updates.Count; $j++) {
                     $upItem = $res.Updates.Item($j)
+                    $upCls = ""
+                    try { if ($upItem.DriverClass) { $upCls = ([string]$upItem.DriverClass).Trim() } } catch {}
+                    $upTitle = try { [string]$upItem.Title } catch { "" }
+                    $upDesc = ""
+                    try { if ($upItem.Description) { $upDesc = [string]$upItem.Description } } catch {}
+                    if (($upCls -ieq "Firmware") -or ($upTitle -match $fwJobRx) -or ($upDesc -match $fwJobRx)) {
+                        continue
+                    }
                     if ($titles -and ($titles -contains $upItem.Title)) {
                         if (-not $upItem.EulaAccepted) { try { $upItem.AcceptEula() } catch {} }
                         $coll.Add($upItem) | Out-Null
@@ -6419,7 +6822,7 @@ function Invoke-WindowsUpdateSecondPass {
                     Error       = $_.Exception.Message
                 }
             }
-        } -ArgumentList $titlesJson, $muServiceId, $isMuRegistered
+        } -ArgumentList $titlesJson, $muServiceId, $isMuRegistered, $wuSearchCriteria
     } catch {
         if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
             Write-ServisLog "Upozorenje: Nije moguće pokrenuti Start-Job za WU drugi prolaz ($($_.Exception.Message)), prelazim na direktno izvršavanje." -Level "WARN" -Component "Update"
@@ -7270,18 +7673,77 @@ function Invoke-BackgroundDriverDownloadWorker {
                 Write-ServisLog "BackgroundDriverDownloadWorker: Preskacem WUA Driver Search & Download jer su svi problematicni uredjaji i PCI GPU pokriveni paketima u C:\setup\DriverStage\Hub ($($hubCoverage.InfCount) .inf)." -Level "INFO" -Component "BgDriverDL"
             }
         } else {
-            # 3. WUA Search + Download-Only filtriran protiv stage-ovanih OEM klasa (STROGO BEZ UpdateInstaller.Install()!)
+            # IMP-119: Prikupi skup need-only HWID-ova (nepokriveni problematicni uredjaji + Get-WisDevicesNeedingOemDrivers)
+            $needOnlyHwidSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($ud in $uncoveredDevices) {
+                if (-not $ud -or -not $ud.HardwareID) { continue }
+                foreach ($uh in @($ud.HardwareID)) {
+                    $uhs = ([string]$uh).Trim()
+                    if (-not [string]::IsNullOrWhiteSpace($uhs)) { [void]$needOnlyHwidSet.Add($uhs) }
+                }
+            }
             try {
+                if (Get-Command Get-WisDevicesNeedingOemDrivers -ErrorAction SilentlyContinue) {
+                    foreach ($nd in @(Get-WisDevicesNeedingOemDrivers)) {
+                        if (-not $nd -or -not $nd.HardwareID) { continue }
+                        if (Test-WisDeviceCoveredByStagedHub -Device $nd -Coverage $hubCoverage) { continue }
+                        foreach ($nh in @($nd.HardwareID)) {
+                            $nhs = ([string]$nh).Trim()
+                            if (-not [string]::IsNullOrWhiteSpace($nhs)) { [void]$needOnlyHwidSet.Add($nhs) }
+                        }
+                    }
+                }
+            } catch {}
+            $needOnlyHwids = @($needOnlyHwidSet)
+
+            # 3. IMP-122: Asinhroni WUA BeginSearch sa 90s timeoutom + Download-Only filtriran (IMP-134 + IMP-105 + IMP-119)
+            try {
+                Write-DriverStageStatus -State "SEARCHING" -HubStagedCount $hubStagedCount -WuDownloadedCount $wuDownloadedCount -TotalCount $hubStagedCount -CurrentItem "Pretraga Windows Update kataloga drajvera (max 90s)..." -LocalSetupDir $LocalSetupDir
                 $wuSession = New-Object -ComObject "Microsoft.Update.Session"
                 $wuSearcher = $wuSession.CreateUpdateSearcher()
-                $searchResult = $wuSearcher.Search("IsInstalled=0 and Type='Driver'")
+                $wuaSearchTimeoutSec = 90
+                $searchJob = $wuSearcher.BeginSearch("IsInstalled=0 and Type='Driver'", $null, $null)
+                $wuaSearchSw = [System.Diagnostics.Stopwatch]::StartNew()
+                $wuaSearchTimedOut = $false
+                while (-not $searchJob.IsCompleted) {
+                    if ($wuaSearchSw.Elapsed.TotalSeconds -ge $wuaSearchTimeoutSec) {
+                        $wuaSearchTimedOut = $true
+                        try { $searchJob.RequestAbort() } catch {}
+                        if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
+                            Write-ServisLog "[IMP-122] BackgroundDriverDownloadWorker: WUA BeginSearch prekoracio timeout (${wuaSearchTimeoutSec}s) — pozvan RequestAbort(), nastavljam sa vec preuzetim Hub paketima ($hubStagedCount)." -Level "WARN" -Component "BgDriverDL"
+                        }
+                        break
+                    }
+                    Start-Sleep -Milliseconds 500
+                }
+                $wuaSearchSw.Stop()
+
+                $searchResult = $null
+                if (-not $wuaSearchTimedOut -and $searchJob.IsCompleted) {
+                    $searchResult = $wuSearcher.EndSearch($searchJob)
+                }
+
                 if ($searchResult -and $searchResult.Updates -and $searchResult.Updates.Count -gt 0) {
                     $dlColl = New-Object -ComObject "Microsoft.Update.UpdateColl"
                     foreach ($u in $searchResult.Updates) {
+                        # IMP-134 (Opcija A): Stroga blokada WUA Firmware/BIOS/UEFI/TPM/ME stavki
+                        if (Test-WisWuaFirmwareUpdate -UpdateItem $u) {
+                            if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
+                                Write-ServisLog "[FIRMWARE_BLOCK] [IMP-134] BackgroundDriverDownloadWorker: Blokirana WUA Firmware stavka '$($u.Title)'." -Level "WARN" -Component "BgDriverDL"
+                            }
+                            continue
+                        }
                         # IMP-105: Filtriraj iskljucivo WUA drajvere ciji su ciljni HWID-ovi zaista pokriveni u DriverStage\Hub (bez odbacivanja po celom DriverClass-u)
                         if (Test-WisWuaDriverCoveredByStagedHub -UpdateItem $u -Coverage $hubCoverage) {
                             if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
                                 Write-ServisLog "BackgroundDriverDownloadWorker: Preskacem WUA drajver '$($u.Title)' jer su ciljni HWID-ovi vec pokriveni u DriverStage\Hub." -Level "INFO" -Component "BgDriverDL"
+                            }
+                            continue
+                        }
+                        # IMP-119: Odbaci WUA drajvere ciji HWID ne pripada needOnlyHwids (ne skidati vec instalirane drajvere -> 0x80240016)
+                        if (-not (Test-WisWuaDriverMatchesTargetHwids -UpdateItem $u -TargetHwids $needOnlyHwids)) {
+                            if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
+                                Write-ServisLog "[IMP-119] BackgroundDriverDownloadWorker: Preskacem WUA drajver '$($u.Title)' jer HWID ne pripada nedostajucim uredjajima (need-only)." -Level "INFO" -Component "BgDriverDL"
                             }
                             continue
                         }
@@ -7440,6 +7902,13 @@ function Invoke-StagedDriverInstall {
             if ($searchResult -and $searchResult.Updates -and $searchResult.Updates.Count -gt 0) {
                 $readyUpdates = @()
                 foreach ($u in $searchResult.Updates) {
+                    # IMP-134 (Opcija A): Nikada ne instalirati WUA Firmware stavku
+                    if (Test-WisWuaFirmwareUpdate -UpdateItem $u) {
+                        if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
+                            Write-ServisLog "[FIRMWARE_BLOCK] [IMP-134] Invoke-StagedDriverInstall: Blokirana WUA Firmware stavka '$($u.Title)'." -Level "WARN" -Component "WinUpdate"
+                        }
+                        continue
+                    }
                     if ($u.IsDownloaded) { $readyUpdates += $u }
                 }
                 $wuaTotal = $readyUpdates.Count
@@ -7689,6 +8158,13 @@ function Invoke-PostRebootDriverFinalize {
                         if ($wuResP -and $wuResP.Updates -and $wuResP.Updates.Count -gt 0) {
                             $wuaTargetColl = New-Object -ComObject "Microsoft.Update.UpdateColl"
                             foreach ($uP in $wuResP.Updates) {
+                                # IMP-134 (Opcija A): Stroga blokada WUA Firmware stavki
+                                if (Test-WisWuaFirmwareUpdate -UpdateItem $uP) {
+                                    if (Get-Command Write-ServisLog -ErrorAction SilentlyContinue) {
+                                        Write-ServisLog "[FIRMWARE_BLOCK] [IMP-134] PostRebootFinalize: Blokirana WUA Firmware stavka '$($uP.Title)'." -Level "WARN" -Component "WinUpdate"
+                                    }
+                                    continue
+                                }
                                 # IMP-105: Filtriraj iskljucivo WUA drajvere ciji su ciljni HWID-ovi vec pokriveni u DriverStage\Hub (bez odbacivanja po DriverClass-u)
                                 if (Test-WisWuaDriverCoveredByStagedHub -UpdateItem $uP -Coverage $hubCovPost) {
                                     continue
@@ -7911,6 +8387,9 @@ Export-ModuleMember -Function `
     Add-WisQuarantinedInf, `
     Confirm-WisQuarantinedInfs, `
     Test-WisFirmwareOrCfuInf, `
+    Test-WisWuaFirmwareUpdate, `
+    Test-WisWuaDriverMatchesTargetHwids, `
+    Restore-WisLocationConsentFromMarker, `
     Invoke-SafePnpUtilAddDriver, `
     Get-WisDevicesNeedingOemDrivers, `
     Invoke-WisEarlyOemPrefetch, `
