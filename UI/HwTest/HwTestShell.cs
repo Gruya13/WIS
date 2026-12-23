@@ -100,6 +100,7 @@ namespace WIS.HwTest
         private bool _driverGateEmergencyUnlocked = false;
         private string _driverGateEmergencyOverrideReason = "";
         private bool _driverGateWasLocked = false;
+        private int _driverGateEvalInFlight = 0;
         private bool _hardwareProbeRefreshedAfterDrivers = false;
         private int _probeRefreshInFlight = 0;
         private long _lastProbeRefreshUtcTicks = 0;
@@ -1775,8 +1776,56 @@ namespace WIS.HwTest
                 return;
             }
 
-            DriverGateState state = EvaluateEffectiveDriverGateState();
-            bool unlocked = state != null && state.IsUnlocked;
+            if (_lastDriverGateState != null)
+            {
+                ApplyDriverGateStateOnUi(_lastDriverGateState, false);
+            }
+
+            if (Interlocked.CompareExchange(ref _driverGateEvalInFlight, 1, 0) != 0)
+            {
+                return;
+            }
+
+            ThreadPool.QueueUserWorkItem(new WaitCallback(delegate
+            {
+                bool dispatched = false;
+                try
+                {
+                    DriverGateState fresh = EvaluateEffectiveDriverGateState();
+                    if (Dispatcher != null)
+                    {
+                        dispatched = true;
+                        Dispatcher.BeginInvoke(new Action(delegate
+                        {
+                            try
+                            {
+                                ApplyDriverGateStateOnUi(fresh, true);
+                            }
+                            finally
+                            {
+                                Interlocked.Exchange(ref _driverGateEvalInFlight, 0);
+                            }
+                        }));
+                    }
+                }
+                catch { }
+                finally
+                {
+                    if (!dispatched)
+                    {
+                        Interlocked.Exchange(ref _driverGateEvalInFlight, 0);
+                    }
+                }
+            }));
+        }
+
+        private void ApplyDriverGateStateOnUi(DriverGateState state, bool allowAutoNotify)
+        {
+            if (state == null)
+            {
+                state = new DriverGateState { IsUnlocked = true };
+            }
+            bool unlocked = state.IsUnlocked;
 
             if (!unlocked)
             {
@@ -1874,7 +1923,7 @@ namespace WIS.HwTest
                 }
             }
 
-            if (unlocked && _phase5WorkflowActive && _waitingForManualPeripherals && !_phase5CompletedNotified && !_autoStressRunning)
+            if (allowAutoNotify && unlocked && _phase5WorkflowActive && _waitingForManualPeripherals && !_phase5CompletedNotified && !_autoStressRunning)
             {
                 List<string> pendingNames = GetPendingInteractiveTestNames();
                 if (pendingNames.Count > 0)
@@ -5111,7 +5160,8 @@ namespace WIS.HwTest
                     }
                     catch { }
                 });
-                Dispatcher.Invoke(new Action(() =>
+                DriverGateState postAutoGate = EvaluateEffectiveDriverGateState();
+                Dispatcher.BeginInvoke(new Action(() =>
                 {
                     if (_uefiBiosRebootRequested || _uefiBiosPromptOpen) return;
 
@@ -5119,7 +5169,7 @@ namespace WIS.HwTest
                     lock (_phase5Lock) { alreadyNotified = _phase5CompletedNotified; }
                     if (alreadyNotified) return;
 
-                    RefreshDriverGateUi();
+                    ApplyDriverGateStateOnUi(postAutoGate, false);
                     List<string> pendingNames = GetPendingInteractiveTestNames();
                     if (pendingNames.Count == 0)
                     {
