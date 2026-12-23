@@ -3189,7 +3189,10 @@ namespace WIS.HwTest
             if (!_uefiBiosRebootRequested)
             {
                 try { SaveCheckpoint(""); } catch { }
-                ReconcilePhase5StateAndReportAfterTest();
+                if (!_autoStressRunning)
+                {
+                    ReconcilePhase5StateAndReportAfterTest();
+                }
             }
         }
 
@@ -5161,6 +5164,7 @@ namespace WIS.HwTest
                     catch { }
                 });
                 DriverGateState postAutoGate = EvaluateEffectiveDriverGateState();
+                HwTestLogger.Info("P5_TRANSITION", "Pozivam Dispatcher.BeginInvoke za prelaz u P5.Peripherals...");
                 Dispatcher.BeginInvoke(new Action(() =>
                 {
                     if (_uefiBiosRebootRequested || _uefiBiosPromptOpen) return;
@@ -5169,6 +5173,7 @@ namespace WIS.HwTest
                     lock (_phase5Lock) { alreadyNotified = _phase5CompletedNotified; }
                     if (alreadyNotified) return;
 
+                    HwTestLogger.Info("P5_TRANSITION", "ApplyDriverGateStateOnUi start");
                     ApplyDriverGateStateOnUi(postAutoGate, false);
                     List<string> pendingNames = GetPendingInteractiveTestNames();
                     if (pendingNames.Count == 0)
@@ -5184,8 +5189,10 @@ namespace WIS.HwTest
                             pendingNames.Count,
                             string.Join(", ", pendingNames.ToArray()));
                     }
+                    HwTestLogger.Info("P5_TRANSITION", "EmitCurrentInteractiveWaitLiveStatus + RaisePendingInteractiveTestsRequired (" + pendingNames.Count + ")");
                     EmitCurrentInteractiveWaitLiveStatus();
                     RaisePendingInteractiveTestsRequired();
+                    HwTestLogger.Info("P5_TRANSITION", "P5.Peripherals prelaz završen na UI niti.");
                 }));
             });
             th.IsBackground = true;

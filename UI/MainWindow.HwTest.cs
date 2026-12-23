@@ -969,7 +969,7 @@ namespace WIS.UI
             if (_phase5UefiRebootInProgress || _phase5EmergencySkipAuthorized) return;
             if (Dispatcher == null || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
 
-            Dispatcher.BeginInvoke((Action)(() =>
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, (Action)(() =>
             {
                 if (_phase5UefiRebootInProgress || _phase5EmergencySkipAuthorized) return;
 
@@ -982,6 +982,12 @@ namespace WIS.UI
                     HidePendingInteractiveTestsWarning();
                     return;
                 }
+
+                bool alreadyVisibleSame =
+                    _pendingInteractiveOverlay != null &&
+                    _pendingInteractiveOverlay.Visibility == Visibility.Visible &&
+                    _lastPendingInteractiveNames != null &&
+                    _lastPendingInteractiveNames.Count == currentPending.Count;
 
                 if (ViewModel != null)
                 {
@@ -999,13 +1005,19 @@ namespace WIS.UI
                     ViewModel.IsCompleted = false;
                     ViewModel.SubPhase = string.Format(LocalizationService.Get("HwTPendingInteractiveSubPhase", "Čekaju obavezni interaktivni testovi ({0})..."), currentPending.Count);
                     ViewModel.LiveStatus = string.Format("Faza 5: Čeka operatera za interaktivne testove ({0}/{1})", manualDone, manualTotal);
-                    ViewModel.AddLog("WARN", "Hardver", string.Format(
-                        "Automatski proces je završen; obavezni interaktivni testovi čekaju servisera ({0}): {1}",
-                        currentPending.Count,
-                        string.Join(", ", currentPending.ToArray())));
+                    if (!alreadyVisibleSame)
+                    {
+                        ViewModel.AddLog("WARN", "Hardver", string.Format(
+                            "Automatski proces je završen; obavezni interaktivni testovi čekaju servisera ({0}): {1}",
+                            currentPending.Count,
+                            string.Join(", ", currentPending.ToArray())));
+                    }
                 }
 
-                ShowPendingInteractiveTestsWarning(currentPending, true, true);
+                if (!alreadyVisibleSame)
+                {
+                    ShowPendingInteractiveTestsWarning(currentPending, true, true);
+                }
             }));
         }
 
