@@ -3369,10 +3369,10 @@ namespace WIS.UI
                         ViewModel.IsCompleted = false;
                     }
                     _pendingInteractiveOverlay.Visibility = Visibility.Visible;
-                    if (playSound)
-                    {
-                        PlayPendingTestsAttentionSound();
-                    }
+                }
+                if (playSound)
+                {
+                    PlayPendingTestsAttentionSound();
                 }
             };
 

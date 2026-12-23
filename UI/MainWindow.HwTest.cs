@@ -984,8 +984,8 @@ namespace WIS.UI
                 }
 
                 bool alreadyVisibleSame =
-                    _pendingInteractiveOverlay != null &&
-                    _pendingInteractiveOverlay.Visibility == Visibility.Visible &&
+                    _pendingInteractiveBanner != null &&
+                    _pendingInteractiveBanner.Visibility == Visibility.Visible &&
                     _lastPendingInteractiveNames != null &&
                     _lastPendingInteractiveNames.Count == currentPending.Count;
 
@@ -1016,7 +1016,13 @@ namespace WIS.UI
 
                 if (!alreadyVisibleSame)
                 {
-                    ShowPendingInteractiveTestsWarning(currentPending, true, true);
+                    HwTestLogger.Info("P5_OVERLAY", "Pozivam ShowPendingInteractiveTestsWarning (banner + tab switch, bez full-screen alpha overlay-a)...");
+                    ShowPendingInteractiveTestsWarning(currentPending, false, true);
+                    if (MainTabControl != null && _hwTestTabItem != null && MainTabControl.SelectedItem != _hwTestTabItem)
+                    {
+                        try { MainTabControl.SelectedItem = _hwTestTabItem; } catch { }
+                    }
+                    HwTestLogger.Info("P5_OVERLAY", "P5 upozorenje prikazano uspešno.");
                 }
             }));
         }
