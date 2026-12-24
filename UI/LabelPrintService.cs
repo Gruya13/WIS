@@ -53,10 +53,10 @@ namespace WIS.UI
         public LabelPrinterConfig()
         {
             Enabled = true;
-            Transport = "Usb";
-            Emulation = "StarLine";
+            Transport = "Network";
+            Emulation = "EscPos";
             PrinterName = "";
-            Host = "";
+            Host = "192.168.170.240";
             Port = 9100;
             Copies = 1;
             WidthDots = 576;
@@ -185,9 +185,25 @@ namespace WIS.UI
     public class LabelData
     {
         public string Model { get; set; }
+        public string Serial { get; set; }
         public List<LabelRow> Rows { get; private set; }
+        public List<LabelRow> LeftRows { get; private set; }
+        public List<LabelRow> RightRows { get; private set; }
+        public List<string> Peripherals { get; private set; }
+        public BitmapSource QrBitmap { get; set; }
+        public string QrUrl { get; set; }
         public string Footer { get; set; }
-        public LabelData() { Rows = new List<LabelRow>(); Model = ""; Footer = ""; }
+        public LabelData()
+        {
+            Rows = new List<LabelRow>();
+            LeftRows = new List<LabelRow>();
+            RightRows = new List<LabelRow>();
+            Peripherals = new List<string>();
+            Model = "";
+            Serial = "";
+            QrUrl = "";
+            Footer = "";
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -195,7 +211,17 @@ namespace WIS.UI
     // -------------------------------------------------------------------------
     public static class LabelPrintService
     {
+        public const int StandardWidthDots = 576;
+        public const int StandardHeightDots = 692;
         private const string FontFamilyName = "Segoe UI";
+
+        public class DirectPrintResult
+        {
+            public bool Ok { get; set; }
+            public bool NoPrinterFound { get; set; }
+            public string TargetDisplay { get; set; }
+            public string Message { get; set; }
+        }
 
         #region Prikupljanje podataka
 
@@ -211,39 +237,150 @@ namespace WIS.UI
 
             string serial = Clean(vm != null ? vm.SerialNumber : null);
             if (serial.Length == 0 && hw != null) serial = Clean(hw.SerialNumber);
+            d.Serial = serial;
             if (serial.Length > 0) d.Rows.Add(new LabelRow("S/N", serial));
 
             if (hw != null)
             {
-                string cpu = FormatCpu(hw.CpuModel, hw.CpuCoresThreads);
-                if (cpu.Length > 0) d.Rows.Add(new LabelRow("CPU", cpu));
+                string cpu = FormatCpuShort(hw.CpuModel);
+                if (cpu.Length > 0)
+                {
+                    LabelRow rCpu = new LabelRow("CPU", cpu);
+                    d.LeftRows.Add(rCpu);
+                    d.Rows.Add(rCpu);
+                }
 
-                string ram = FormatRam(hw.RamSummary, hw.RamSpeed);
-                if (ram.Length > 0) d.Rows.Add(new LabelRow("RAM", ram));
+                string ram = FormatRamShort(hw.RamSummary);
+                if (ram.Length > 0)
+                {
+                    LabelRow rRam = new LabelRow("RAM", ram);
+                    d.LeftRows.Add(rRam);
+                    d.Rows.Add(rRam);
+                }
 
-                string disk = FormatDisk(hw.StorageModel, hw.StorageType, vm.DiskWear);
-                if (disk.Length > 0) d.Rows.Add(new LabelRow("Disk", disk));
+                string disk = FormatDiskShort(hw.StorageModel);
+                if (disk.Length > 0)
+                {
+                    LabelRow rDisk = new LabelRow("Disk", disk);
+                    d.LeftRows.Add(rDisk);
+                    d.Rows.Add(rDisk);
+                }
 
                 AddGpuRow(d, hw.GpuPrimary, hw.GpuPrimaryVram);
                 if (hw.HasDualGpu) AddGpuRow(d, hw.GpuSecondary, hw.GpuSecondaryVram);
 
-                string disp = FormatDisplay(hw, vm);
-                if (disp.Length > 0) d.Rows.Add(new LabelRow("Ekran", disp));
-
-                string bat = FormatBatteryWear(hw.BatteryWear);
-                if (bat.Length > 0) d.Rows.Add(new LabelRow("Baterija", bat));
-
-                // WIS-TASK-189: Rezultat ručnog hardverskog testiranja
-                if (vm != null && vm.IsHwTestFinished && !string.IsNullOrEmpty(vm.HwTestSummaryText))
+                string disp = FormatDisplayShort(hw, vm);
+                if (disp.Length > 0)
                 {
-                    string hwLine = string.Format("{0} ({1})", vm.HwTestOverallStatus, vm.HwTestSummaryText);
-                    d.Rows.Add(new LabelRow("HW test", hwLine));
+                    LabelRow rDisp = new LabelRow("Ekran", disp);
+                    d.RightRows.Add(rDisp);
+                    d.Rows.Add(rDisp);
                 }
+
+                string bat = FormatBatteryPercent(hw.BatteryWear);
+                if (bat.Length > 0)
+                {
+                    LabelRow rBat = new LabelRow("Baterija", bat);
+                    d.RightRows.Add(rBat);
+                    d.Rows.Add(rBat);
+                }
+
+                // Samo periferije koje se realno beleže u WIS-u (RebuildOverviewPeripherals), bez Bluetooth-a
+                if (hw.OverviewPeripherals != null)
+                {
+                    HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (PeripheralBadgeItem p in hw.OverviewPeripherals)
+                    {
+                        if (p == null || string.IsNullOrWhiteSpace(p.Label)) continue;
+                        if (p.Label.IndexOf("Bluetooth", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                        string shortName = ShortenPeripheralLabel(p.Label);
+                        if (shortName.Length == 0 || seen.Contains(shortName)) continue;
+                        seen.Add(shortName);
+                        d.Peripherals.Add(shortName);
+                        if (d.Peripherals.Count >= 12) break;
+                    }
+                }
+            }
+
+            // QR kod koji vodi do uređaja na ServiceHub-u
+            if (vm != null)
+            {
+                try
+                {
+                    if (vm.DeviceCardQrImage == null || string.IsNullOrEmpty(vm.DeviceCardUrl))
+                    {
+                        vm.RefreshDeviceCardQr();
+                    }
+                    d.QrUrl = vm.DeviceCardUrl ?? "";
+                    if (vm.DeviceCardQrImage != null)
+                    {
+                        d.QrBitmap = TrimWhiteBorder(vm.DeviceCardQrImage);
+                    }
+                }
+                catch { }
             }
 
             string shop = cfg != null && !string.IsNullOrEmpty(cfg.ShopName) ? cfg.ShopName : "IG-Systems";
             d.Footer = string.Format("{0}  •  {1}", shop, DateTime.Now.ToString("dd.MM.yyyy.", CultureInfo.InvariantCulture));
             return d;
+        }
+
+        private static string ShortenPeripheralLabel(string raw)
+        {
+            string t = (raw ?? "").Trim();
+            if (t.Length == 0) return "";
+            if (t.IndexOf("4G LTE", StringComparison.OrdinalIgnoreCase) >= 0) return "4G LTE";
+            if (t.IndexOf("IR kamera", StringComparison.OrdinalIgnoreCase) >= 0 || t.IndexOf("IR camera", StringComparison.OrdinalIgnoreCase) >= 0) return "IR kamera";
+            if (t.IndexOf("Fingerprint", StringComparison.OrdinalIgnoreCase) >= 0 || t.IndexOf("Otisak", StringComparison.OrdinalIgnoreCase) >= 0) return "Otisak prsta";
+            if (t.IndexOf("SmartCard", StringComparison.OrdinalIgnoreCase) >= 0) return "SmartCard";
+            if (t.IndexOf("Svetle", StringComparison.OrdinalIgnoreCase) >= 0 || t.IndexOf("Backlit", StringComparison.OrdinalIgnoreCase) >= 0) return "Svetleća tastatura";
+            if (t.IndexOf("Touchscreen", StringComparison.OrdinalIgnoreCase) >= 0) return "Touchscreen";
+            if (t.IndexOf("eSIM", StringComparison.OrdinalIgnoreCase) >= 0) return "eSIM";
+            if (t.IndexOf("NFC", StringComparison.OrdinalIgnoreCase) >= 0) return "NFC";
+            return t;
+        }
+
+        /// <summary>Uklanja beli quiet-zone obrub sa QR bitmape kako bi crni moduli tačno pratili visinu boxa.</summary>
+        private static BitmapSource TrimWhiteBorder(BitmapSource src)
+        {
+            if (src == null) return null;
+            try
+            {
+                FormatConvertedBitmap conv = new FormatConvertedBitmap(src, PixelFormats.Bgra32, null, 0);
+                int w = conv.PixelWidth;
+                int h = conv.PixelHeight;
+                if (w <= 4 || h <= 4) return src;
+                int stride = w * 4;
+                byte[] px = new byte[stride * h];
+                conv.CopyPixels(px, stride, 0);
+
+                int minX = w, minY = h, maxX = -1, maxY = -1;
+                for (int y = 0; y < h; y++)
+                {
+                    int row = y * stride;
+                    for (int x = 0; x < w; x++)
+                    {
+                        int i = row + x * 4;
+                        int lum = (px[i + 2] * 299 + px[i + 1] * 587 + px[i] * 114) / 1000;
+                        if (lum < 140)
+                        {
+                            if (x < minX) minX = x;
+                            if (y < minY) minY = y;
+                            if (x > maxX) maxX = x;
+                            if (y > maxY) maxY = y;
+                        }
+                    }
+                }
+                if (maxX < minX || maxY < minY) return src;
+                Int32Rect rect = new Int32Rect(minX, minY, maxX - minX + 1, maxY - minY + 1);
+                CroppedBitmap cropped = new CroppedBitmap(conv, rect);
+                cropped.Freeze();
+                return cropped;
+            }
+            catch
+            {
+                return src;
+            }
         }
 
         /// <summary>Vraća prazan string za placeholder/nepoznate vrednosti.</summary>
@@ -264,7 +401,7 @@ namespace WIS.UI
             return t;
         }
 
-        private static string FormatCpu(string cpuModel, string coresThreads)
+        private static string FormatCpuShort(string cpuModel)
         {
             string cpu = Clean(cpuModel);
             if (cpu.Length == 0) return "";
@@ -273,66 +410,62 @@ namespace WIS.UI
             cpu = Regex.Replace(cpu, @"\s+with\s+Radeon.*$", "", RegexOptions.IgnoreCase);
             cpu = Regex.Replace(cpu, @"\b\d+(th|st|nd|rd) Gen\s+", "", RegexOptions.IgnoreCase);
             cpu = Regex.Replace(cpu, @"\s+(\d+-Core|Processor)\b.*$", "", RegexOptions.IgnoreCase);
-            cpu = cpu.Trim();
-
-            string ct = Clean(coresThreads);
-            Match m = Regex.Match(ct, @"(\d+)\D+(\d+)");
-            if (m.Success)
-            {
-                cpu += string.Format(" ({0}C/{1}T)", m.Groups[1].Value, m.Groups[2].Value);
-            }
-            return cpu;
+            cpu = Regex.Replace(cpu, @"^(Intel|AMD)\s+", "", RegexOptions.IgnoreCase);
+            cpu = Regex.Replace(cpu, @"\s+vPro\b.*$", "", RegexOptions.IgnoreCase);
+            return cpu.Trim();
         }
 
-        private static string FormatRam(string summary, string speed)
+        private static string FormatRamShort(string summary)
         {
             string s = Clean(summary);
             if (s.Length == 0) return "";
-            // "16 GB RAM (DDR4)" -> "16 GB DDR4"
             Match m = Regex.Match(s, @"([\d\.,]+)\s*GB.*?\(([^)]+)\)", RegexOptions.IgnoreCase);
-            string result;
             if (m.Success)
             {
                 string type = m.Groups[2].Value.Trim();
                 if (type.Equals("Unknown", StringComparison.OrdinalIgnoreCase) || type.Equals("N/A", StringComparison.OrdinalIgnoreCase)) type = "";
-                result = (m.Groups[1].Value + " GB " + type).Trim();
+                return (m.Groups[1].Value.Replace(',', '.') + "GB " + type).Trim();
             }
-            else
-            {
-                result = s.Replace(" RAM", "");
-            }
-            string sp = Clean(speed);
-            if (sp.Length > 0) result += " " + sp;
-            return result;
+            s = s.Replace(" RAM", "");
+            s = Regex.Replace(s, @"(\d)\s+GB", "$1GB", RegexOptions.IgnoreCase);
+            return s.Trim();
         }
 
-        private static string FormatDisk(string storageModel, string storageType, int diskWear)
+        private static string FormatDiskShort(string storageModel)
         {
             string modelRaw = Clean(storageModel);
             if (modelRaw.Length == 0) return "";
-
-            string size = "";
-            string name = modelRaw;
-            Match m = Regex.Match(modelRaw, @"^(.*)\((\d+)\s*GB\)\s*$");
+            Match m = Regex.Match(modelRaw, @"\((\d+)\s*GB\)\s*$", RegexOptions.IgnoreCase);
             if (m.Success)
             {
-                name = m.Groups[1].Value.Trim();
                 int gb;
-                if (int.TryParse(m.Groups[2].Value, out gb))
+                if (int.TryParse(m.Groups[1].Value, out gb))
                 {
-                    size = gb >= 1000 ? string.Format(CultureInfo.InvariantCulture, "{0:0.#} TB", gb / 1000.0) : gb + " GB";
+                    if (gb >= 900 && gb <= 1100) return "1TB";
+                    if (gb >= 1900 && gb <= 2100) return "2TB";
+                    if (gb >= 3800 && gb <= 4200) return "4TB";
+                    return gb >= 1000 ? string.Format(CultureInfo.InvariantCulture, "{0:0.#}TB", gb / 1000.0) : gb + "GB";
                 }
             }
+            Match mTb = Regex.Match(modelRaw, @"\b(\d+(?:[\.,]\d+)?)\s*TB\b", RegexOptions.IgnoreCase);
+            if (mTb.Success) return mTb.Groups[1].Value.Replace(',', '.') + "TB";
+            Match mGb = Regex.Match(modelRaw, @"\b(\d+)\s*GB\b", RegexOptions.IgnoreCase);
+            if (mGb.Success) return mGb.Groups[1].Value + "GB";
+            return modelRaw;
+        }
 
-            string type = Clean(storageType);
-            string shortType = "";
-            if (type.IndexOf("NVMe", StringComparison.OrdinalIgnoreCase) >= 0) shortType = "NVMe";
-            else if (type.IndexOf("SATA", StringComparison.OrdinalIgnoreCase) >= 0) shortType = "SATA";
-
-            string result = string.Format("{0} {1}", size, shortType).Trim();
-            if (name.Length > 0) result = (result + " " + name).Trim();
-            if (diskWear > 0 && diskWear <= 100) result += string.Format(" (zdravlje {0}%)", diskWear);
-            return result;
+        private static string FormatGpuShort(string gpuName, bool integrated)
+        {
+            string g = Clean(gpuName);
+            if (g.Length == 0) return "";
+            g = Regex.Replace(g, @"^(Intel|AMD|NVIDIA)\s+", "", RegexOptions.IgnoreCase);
+            g = Regex.Replace(g, @"^GeForce\s+", "", RegexOptions.IgnoreCase);
+            g = Regex.Replace(g, @"\s+Laptop\s+GPU\b", "", RegexOptions.IgnoreCase);
+            g = Regex.Replace(g, @"\s+Mobile\b", "", RegexOptions.IgnoreCase);
+            g = Regex.Replace(g, @"\s+Graphics\b", "", RegexOptions.IgnoreCase);
+            g = Regex.Replace(g, @"\s+Max-Q.*$", "", RegexOptions.IgnoreCase);
+            if (integrated && g.IndexOf("Iris Xe", StringComparison.OrdinalIgnoreCase) >= 0) return "Iris Xe";
+            return g.Trim();
         }
 
         private static void AddGpuRow(LabelData d, string gpuName, string vram)
@@ -348,9 +481,17 @@ namespace WIS.UI
             }
 
             bool integrated = IsIntegratedGpu(name);
-            string mem = FormatVram(vram, integrated);
-            string value = mem.Length > 0 ? name + " • " + mem : name;
-            d.Rows.Add(new LabelRow(integrated ? "iGPU" : "dGPU", value));
+            string shortName = FormatGpuShort(name, integrated);
+            string value = shortName;
+            // Memoriju pisati samo za dediciranu (dGPU) grafiku
+            if (!integrated)
+            {
+                string mem = FormatDedicatedVramShort(vram);
+                if (mem.Length > 0) value = shortName + " " + mem;
+            }
+            LabelRow row = new LabelRow(integrated ? "iGPU" : "dGPU", value);
+            d.RightRows.Add(row);
+            d.Rows.Add(row);
         }
 
         public static bool IsIntegratedGpu(string gpuName)
@@ -370,61 +511,59 @@ namespace WIS.UI
             return false;
         }
 
-        private static string FormatVram(string vram, bool integrated)
+        private static string FormatDedicatedVramShort(string vram)
         {
             string v = Clean(vram);
-            if (v.Length == 0) return integrated ? "deljena mem." : "";
+            if (v.Length == 0) return "";
             Match m = Regex.Match(v, @"(\d+)\s*(GB|MB)", RegexOptions.IgnoreCase);
             if (m.Success)
             {
-                string amount = m.Groups[1].Value + " " + m.Groups[2].Value.ToUpperInvariant();
-                return integrated ? amount + " deljena" : amount;
+                return m.Groups[1].Value + m.Groups[2].Value.ToUpperInvariant();
             }
-            return integrated ? "deljena mem." : "";
+            return "";
         }
 
-        private static string FormatDisplay(HardwareInfoViewModel hw, MainViewModel vm)
+        private static string FormatDisplayShort(HardwareInfoViewModel hw, MainViewModel vm)
         {
             int w = hw.DisplayWidth;
             int h = hw.DisplayHeight;
-            int hz = hw.DisplayRefreshHz;
 
             if ((w <= 0 || h <= 0) && vm != null && !string.IsNullOrEmpty(vm.DisplayResolution))
             {
                 Match m = Regex.Match(vm.DisplayResolution, @"(\d+)\s*[x×]\s*(\d+)");
                 if (m.Success) { int.TryParse(m.Groups[1].Value, out w); int.TryParse(m.Groups[2].Value, out h); }
             }
-            if (hz <= 0 && vm != null && !string.IsNullOrEmpty(vm.DisplayRefreshRate))
-            {
-                Match m = Regex.Match(vm.DisplayRefreshRate, @"(\d+)");
-                if (m.Success) int.TryParse(m.Groups[1].Value, out hz);
-            }
             if (w <= 0 || h <= 0) return "";
 
-            // Maksimalna frekvencija panela za trenutnu rezoluciju (ne samo trenutno podešena)
-            int maxHz = GetMaxRefreshRate(w, h);
-            if (maxHz > hz) hz = maxHz;
-
             List<string> parts = new List<string>();
+            if (hw.DisplayDiagonalInches >= 8.0 && hw.DisplayDiagonalInches <= 55.0)
+            {
+                double rounded = Math.Round(hw.DisplayDiagonalInches, 1);
+                if (Math.Abs(rounded - Math.Round(rounded)) < 0.05)
+                {
+                    parts.Add(string.Format(CultureInfo.InvariantCulture, "{0:0}\"", Math.Round(rounded)));
+                }
+                else
+                {
+                    parts.Add(string.Format(CultureInfo.InvariantCulture, "{0:0.0}\"", rounded));
+                }
+            }
             parts.Add(ClassifyResolution(w, h));
 
             string panel = (hw.DisplayPanelType ?? "").Trim().ToUpperInvariant();
             if (panel == "IPS" || panel == "OLED") parts.Add(panel);
-
-            if (hz > 0) parts.Add(hz + "Hz");
-            if (hw.HasTouchscreen) parts.Add("Touch");
             return string.Join(" ", parts.ToArray());
         }
 
-        /// <summary>"12.3% Istrošenost (..)" -> "istrošenost 12.3%"; desktop / nepoznato -> "".</summary>
-        private static string FormatBatteryWear(string batteryWear)
+        /// <summary>"12.3% Istrošenost (..)" -> "12.3%"; desktop / nepoznato -> "".</summary>
+        private static string FormatBatteryPercent(string batteryWear)
         {
             string b = Clean(batteryWear);
             if (b.Length == 0) return "";
             if (b.IndexOf("Nema baterije", StringComparison.OrdinalIgnoreCase) >= 0) return "";
             Match m = Regex.Match(b, @"([\d]+(?:[\.,]\d+)?)\s*%");
             if (!m.Success) return "";
-            return string.Format("istrošenost {0}%", m.Groups[1].Value.Replace(',', '.'));
+            return m.Groups[1].Value.Replace(',', '.') + "%";
         }
 
         public static string ClassifyResolution(int w, int h)
@@ -545,94 +684,211 @@ namespace WIS.UI
             return ft;
         }
 
-        /// <summary>Renderuje nalepnicu u crno-belu bitmapu tačne širine štampača.</summary>
+        /// <summary>Renderuje standardnu nalepnicu fiksnih dimenzija (576 x 692 px, v26).</summary>
         public static BitmapSource RenderLabel(LabelData d, int widthDots)
         {
-            const double margin = 10;
-            const double stripW = 60;          // desna traka sa vertikalnim modelom
-            const double captionW = 104;
-            const double bodyFont = 23;
-            double W = widthDots;
+            const double padL = 8;
+            const double padT = 6;
+            const double edgeR = 1;
+            const double bodyFont = 21;
+            const double border = 2;
+            const double cellPadX = 6;
+            const double cellPadY = 7;
+            const double lCapW = 56;
+            const double rCapW = 82;
+            const double lineStep = 25;
+            const double qrSize = 116;
+            const double bottomPad = 25; // 1 prazan red pre noža
 
-            // --- merenje ---
-            FormattedText title = MakeText(d.Model, 40, true, W - 2 * margin, 3);
+            int W = widthDots > 0 ? widthDots : StandardWidthDots;
+            int H = StandardHeightDots;
+
+            // Zajednička veličina fonta za naziv modela na sve 3 strane (header, dno, desno -90°)
+            double modelSize = 37;
+            double sepX = W - 38;
+            double mainW = sepX - padL - 6;
+            FormattedText probe = MakeText(d.Model, modelSize, true, 0, 0);
+            while (modelSize > 16)
+            {
+                probe = MakeText(d.Model, modelSize, true, 0, 0);
+                double stripW = probe.Height + 6 + edgeR;
+                sepX = W - stripW - 3;
+                mainW = sepX - padL - 6;
+                if (probe.WidthIncludingTrailingWhitespace <= mainW &&
+                    probe.WidthIncludingTrailingWhitespace <= (H - bottomPad - padT - 12))
+                {
+                    break;
+                }
+                modelSize -= 1;
+            }
+
+            FormattedText title = MakeText(d.Model, modelSize, true, mainW, 1);
             title.TextAlignment = TextAlignment.Center;
 
-            double valueX = margin + captionW;
-            double valueW = W - valueX - stripW - margin;
-            List<FormattedText[]> rows = new List<FormattedText[]>();
-            double bodyH = 0;
-            foreach (LabelRow r in d.Rows)
+            double serialIndent = Math.Max(padL, padL + (mainW - probe.WidthIncludingTrailingWhitespace) / 2.0 + 12);
+            string serialText = !string.IsNullOrEmpty(d.Serial) ? "S/N: " + d.Serial : "";
+            FormattedText serialFt = MakeText(serialText, 22, false, Math.Max(80, mainW - serialIndent + padL), 1);
+
+            double tableX = padL;
+            double tableW = mainW;
+            double lColW = Math.Floor(tableW * 0.46);
+            double rColW = tableW - lColW;
+
+            int rowCount = Math.Max(d.LeftRows.Count, d.RightRows.Count);
+            if (rowCount < 3) rowCount = 3;
+
+            List<FormattedText[]> leftLays = new List<FormattedText[]>();
+            List<FormattedText[]> rightLays = new List<FormattedText[]>();
+            List<double> rowHeights = new List<double>();
+            double tableH = 0;
+
+            for (int i = 0; i < rowCount; i++)
             {
-                FormattedText cap = MakeText(r.Caption + ":", bodyFont, true, captionW - 4, 1);
-                FormattedText val = MakeText(r.Value, bodyFont, false, valueW, 3);
-                rows.Add(new FormattedText[] { cap, val });
-                bodyH += Math.Max(cap.Height, val.Height) + 8;
+                double rh = 24;
+                FormattedText[] lPair = null;
+                FormattedText[] rPair = null;
+                if (i < d.LeftRows.Count)
+                {
+                    LabelRow lr = d.LeftRows[i];
+                    FormattedText lc = MakeText(lr.Caption, bodyFont, true, lCapW, 1);
+                    FormattedText lv = MakeText(lr.Value, bodyFont, false, lColW - (lCapW + cellPadX * 2) - cellPadX * 2, 2);
+                    if (lc.Height > rh) rh = lc.Height;
+                    if (lv.Height > rh) rh = lv.Height;
+                    lPair = new FormattedText[] { lc, lv };
+                }
+                if (i < d.RightRows.Count)
+                {
+                    LabelRow rr = d.RightRows[i];
+                    FormattedText rc = MakeText(rr.Caption, bodyFont, true, rCapW, 1);
+                    FormattedText rv = MakeText(rr.Value, bodyFont, false, rColW - (rCapW + cellPadX * 2) - cellPadX * 2, 2);
+                    if (rc.Height > rh) rh = rc.Height;
+                    if (rv.Height > rh) rh = rv.Height;
+                    rPair = new FormattedText[] { rc, rv };
+                }
+                leftLays.Add(lPair);
+                rightLays.Add(rPair);
+                double fullRh = rh + cellPadY * 2;
+                rowHeights.Add(fullRh);
+                tableH += fullRh;
             }
 
-            FormattedText bottom = MakeText(d.Model, 32, true, W - 2 * margin, 2);
-            bottom.TextAlignment = TextAlignment.Center;
-            FormattedText footer = MakeText(d.Footer, 19, false, W - 2 * margin, 1);
-            footer.TextAlignment = TextAlignment.Center;
+            FormattedText bottom = MakeText(d.Model, modelSize, true, mainW, 1);
+            bottom.TextAlignment = TextAlignment.Left;
 
-            // vertikalni model: širina teksta mora stati u visinu tela
-            double minBody = 200;
-            if (bodyH < minBody) bodyH = minBody;
-            double vSize = 32;
-            FormattedText vText = MakeText(d.Model, vSize, true, 0, 0);
-            while (vText.WidthIncludingTrailingWhitespace > bodyH - 12 && vSize > 18)
-            {
-                vSize -= 1;
-                vText = MakeText(d.Model, vSize, true, 0, 0);
-            }
-            if (vText.WidthIncludingTrailingWhitespace > bodyH - 12)
-            {
-                vText = MakeText(d.Model, vSize, true, bodyH - 12, 1);
-            }
+            double y = padT;
+            double titleTop = y; y += title.Height + 2;
+            double serialTop = y;
+            if (serialText.Length > 0) y += serialFt.Height + 6;
+            double line1 = y; y += 3 + 8 + lineStep;
+            double tableTop = y;
+            y += tableH;
 
-            double y = margin;
-            double titleTop = y; y += title.Height + 8;
-            double line1 = y; y += 3 + 10;
-            double bodyTop = y; y += bodyH;
-            double line2 = y + 2; y += 2 + 3 + 10;
-            double bottomTop = y; y += bottom.Height + 4;
-            double footerTop = y; y += footer.Height + margin;
-            int H = (int)Math.Ceiling(y);
+            // Fiksna pozicija donjeg modela i QR/Napomena boxa (sve nalepnice tačno 576 x 692 px)
+            double bottomTop = H - bottomPad - bottom.Height;
+            double qrX = sepX - qrSize - 8;
+            double qrY = bottomTop - 2 * lineStep - qrSize;
 
             // --- crtanje ---
             LabelVisual visual = new LabelVisual();
             using (DrawingContext dc = visual.RenderOpen())
             {
                 dc.DrawRectangle(Brushes.White, null, new Rect(0, 0, W, H));
-                dc.DrawText(title, new Point(margin, titleTop));
-                dc.DrawRectangle(Brushes.Black, null, new Rect(margin, line1, W - 2 * margin, 3));
 
-                double ry = bodyTop;
-                foreach (FormattedText[] pair in rows)
+                // Header: Proizvođač Model + uvučen S/N
+                dc.DrawText(title, new Point(padL, titleTop));
+                if (serialText.Length > 0) dc.DrawText(serialFt, new Point(serialIndent, serialTop));
+
+                // Jedina horizontalna linija (ispod S/N)
+                dc.DrawRectangle(Brushes.Black, null, new Rect(padL, line1, sepX - padL - 4, 3));
+
+                // 4-kolonska uokvirena tabela specifikacija
+                dc.DrawRectangle(Brushes.Black, null, new Rect(tableX, tableTop, tableW, border));
+                dc.DrawRectangle(Brushes.Black, null, new Rect(tableX, tableTop + tableH - border, tableW, border));
+                dc.DrawRectangle(Brushes.Black, null, new Rect(tableX, tableTop, border, tableH));
+                dc.DrawRectangle(Brushes.Black, null, new Rect(tableX + tableW - border, tableTop, border, tableH));
+
+                double lDivX = tableX + lCapW + cellPadX * 2;
+                double midDivX = tableX + lColW;
+                double rDivX = tableX + lColW + rCapW + cellPadX * 2;
+                dc.DrawRectangle(Brushes.Black, null, new Rect(lDivX - border / 2.0, tableTop, border, tableH));
+                dc.DrawRectangle(Brushes.Black, null, new Rect(midDivX - border / 2.0, tableTop, border, tableH));
+                dc.DrawRectangle(Brushes.Black, null, new Rect(rDivX - border / 2.0, tableTop, border, tableH));
+
+                double ry = tableTop;
+                for (int i = 0; i < rowCount; i++)
                 {
-                    dc.DrawText(pair[0], new Point(margin, ry));
-                    dc.DrawText(pair[1], new Point(valueX, ry));
-                    ry += Math.Max(pair[0].Height, pair[1].Height) + 8;
+                    if (i > 0) dc.DrawRectangle(Brushes.Black, null, new Rect(tableX, ry - border / 2.0, tableW, border));
+                    if (leftLays[i] != null)
+                    {
+                        dc.DrawText(leftLays[i][0], new Point(tableX + cellPadX, ry + cellPadY));
+                        dc.DrawText(leftLays[i][1], new Point(lDivX + cellPadX, ry + cellPadY));
+                    }
+                    if (rightLays[i] != null)
+                    {
+                        dc.DrawText(rightLays[i][0], new Point(midDivX + cellPadX, ry + cellPadY));
+                        dc.DrawText(rightLays[i][1], new Point(rDivX + cellPadX, ry + cellPadY));
+                    }
+                    ry += rowHeights[i];
                 }
 
-                // desna traka: separator + rotiran model (čita se odozgo nadole)
-                double stripX = W - margin - stripW;
-                dc.DrawRectangle(Brushes.Black, null, new Rect(stripX + 4, bodyTop - 4, 2, bodyH));
+                // Periferije u 3 kolone sa bullet pointima (samo detektovane u WIS-u)
+                double perTop = tableTop + tableH + 20;
+                double perMaxY = qrY - 12;
+                if (d.Peripherals != null && d.Peripherals.Count > 0 && perTop + 24 < perMaxY)
+                {
+                    FormattedText perHdr = MakeText("Periferije:", 20, true, mainW, 1);
+                    dc.DrawText(perHdr, new Point(padL, perTop));
+                    double perStartY = perTop + perHdr.Height + 10;
+                    const double perRowStep = 25;
+                    double[] colXs = new double[] { padL, padL + 150, padL + 356 };
+                    double[] colWs = new double[] { 146, 202, Math.Max(100, mainW - 356) };
+
+                    for (int idx = 0; idx < d.Peripherals.Count; idx++)
+                    {
+                        int col = idx % 3;
+                        int row = idx / 3;
+                        double iy = perStartY + row * perRowStep;
+                        if (iy + 20 > perMaxY) break;
+                        FormattedText itemFt = MakeText("• " + d.Peripherals[idx], 19, false, colWs[col], 1);
+                        dc.DrawText(itemFt, new Point(colXs[col], iy));
+                    }
+                }
+
+                // Box "Napomena:" levo od QR koda, tačno u visini QR koda (116 px)
+                double noteX = padL;
+                double noteY = qrY;
+                double noteW = qrX - padL - 12;
+                double noteH = qrSize;
+                dc.DrawRectangle(Brushes.Black, null, new Rect(noteX, noteY, noteW, border));
+                dc.DrawRectangle(Brushes.Black, null, new Rect(noteX, noteY + noteH - border, noteW, border));
+                dc.DrawRectangle(Brushes.Black, null, new Rect(noteX, noteY, border, noteH));
+                dc.DrawRectangle(Brushes.Black, null, new Rect(noteX + noteW - border, noteY, border, noteH));
+                FormattedText noteLbl = MakeText("Napomena:", 18, true, noteW - 16, 1);
+                dc.DrawText(noteLbl, new Point(noteX + 8, noteY + 6));
+
+                // QR kod desno (crisp NearestNeighbor)
+                if (d.QrBitmap != null)
+                {
+                    RenderOptions.SetBitmapScalingMode(visual, BitmapScalingMode.NearestNeighbor);
+                    dc.DrawImage(d.QrBitmap, new Rect(qrX, qrY, qrSize, qrSize));
+                }
+
+                // Footer: samo Proizvođač Model levo (bez linije iznad, 1 prazan red do noža)
+                dc.DrawText(bottom, new Point(padL, bottomTop));
+
+                // Desni tekst: -90° (odozdo nagore), skroz uz desnu ivicu, centriran po sadržaju
+                FormattedText vText = MakeText(d.Model, modelSize, true, 0, 0);
                 double textLen = vText.WidthIncludingTrailingWhitespace;
-                double cx = stripX + 6 + (stripW - 6) / 2.0;
-                double startY = bodyTop - 4 + (bodyH - textLen) / 2.0;
-                dc.PushTransform(new TranslateTransform(cx + vText.Height / 2.0, startY));
-                dc.PushTransform(new RotateTransform(90));
+                double tx = W - edgeR - vText.Height;
+                double ty = (padT + (H - bottomPad)) / 2.0 + textLen / 2.0;
+                dc.PushTransform(new TranslateTransform(tx, ty));
+                dc.PushTransform(new RotateTransform(-90));
                 dc.DrawText(vText, new Point(0, 0));
                 dc.Pop();
                 dc.Pop();
-
-                dc.DrawRectangle(Brushes.Black, null, new Rect(margin, line2, W - 2 * margin, 3));
-                dc.DrawText(bottom, new Point(margin, bottomTop));
-                dc.DrawText(footer, new Point(margin, footerTop));
             }
 
-            RenderTargetBitmap rtb = new RenderTargetBitmap(widthDots, H, 96, 96, PixelFormats.Pbgra32);
+            RenderTargetBitmap rtb = new RenderTargetBitmap(W, H, 96, 96, PixelFormats.Pbgra32);
             rtb.Render(visual);
             rtb.Freeze();
             return rtb;
@@ -756,10 +1012,67 @@ namespace WIS.UI
                         (byte)(bh & 0xFF), (byte)(bh >> 8));
                     ms.Write(mono, y0 * bytesPerRow, bh * bytesPerRow);
                 }
-                W(ms, 0x1B, 0x64, 0x04);                    // ESC d 4
+                // Bez ESC d 4 jer je 1 prazan red pre noža već ugrađen u standardnu 576x692 bitmapu
                 W(ms, 0x1D, 0x56, 0x42, 0x00);              // GS V B 0
             }
             return ms.ToArray();
+        }
+
+        /// <summary>Direktno štampa standardnu nalepnicu bez otvaranja Print Preview dijaloga.</summary>
+        public static async Task<DirectPrintResult> PrintDirectlyAsync(MainViewModel vm)
+        {
+            LabelPrinterConfig cfg = LabelPrinterConfig.Current;
+            List<PrintTarget> targets;
+            try
+            {
+                targets = await Task.Run(delegate { return DiscoverTargets(cfg); });
+            }
+            catch
+            {
+                targets = new List<PrintTarget>();
+            }
+            if (targets == null || targets.Count == 0)
+            {
+                return new DirectPrintResult
+                {
+                    Ok = false,
+                    NoPrinterFound = true,
+                    Message = LocalizationService.Get("LabelNoPrinterHint", "Štampač nije pronađen. Proverite vezu ili izaberite štampač u pregledu nalepnice.")
+                };
+            }
+
+            PrintTarget target = targets[0];
+            try
+            {
+                LabelData data = BuildFromViewModel(vm, cfg);
+                BitmapSource bmp = RenderLabel(data, cfg.WidthDots);
+                byte[] payload = BuildPrinterData(bmp, cfg.Copies, cfg.IsStarLine);
+                string err = await SendAsync(target, payload);
+                if (err == null)
+                {
+                    return new DirectPrintResult
+                    {
+                        Ok = true,
+                        TargetDisplay = target.Display,
+                        Message = string.Format(LocalizationService.Get("LabelPrinted", "Poslato na {0} (kopija: {1})."), target.Display, cfg.Copies)
+                    };
+                }
+                return new DirectPrintResult
+                {
+                    Ok = false,
+                    TargetDisplay = target.Display,
+                    Message = err
+                };
+            }
+            catch (Exception ex)
+            {
+                return new DirectPrintResult
+                {
+                    Ok = false,
+                    TargetDisplay = target.Display,
+                    Message = "Greška pri štampi: " + ex.Message
+                };
+            }
         }
 
         #endregion
@@ -1152,7 +1465,9 @@ namespace WIS.UI
             return br;
         }
 
-        public LabelPrintWindow(Window owner, MainViewModel vm)
+        public LabelPrintWindow(Window owner, MainViewModel vm) : this(owner, vm, null) { }
+
+        public LabelPrintWindow(Window owner, MainViewModel vm, string initialErrorMessage)
         {
             _vm = vm;
             _cfg = LabelPrinterConfig.Current;
@@ -1199,8 +1514,15 @@ namespace WIS.UI
 
             right.Children.Add(new TextBlock
             {
-                Text = L("LabelWindowHeader", "🖨 Nalepnica (Star TSP700II, 80 mm)"),
+                Text = L("LabelWindowHeader", "🖨 Pregled i štampa nalepnice (80 mm)"),
                 FontSize = 16, FontWeight = FontWeights.Bold, Foreground = B(0x2E, 0xCC, 0x71),
+                Margin = new Thickness(0, 0, 0, 6)
+            });
+
+            right.Children.Add(new TextBlock
+            {
+                Text = string.Format("Standardna dimenzija: {0} × {1} px (72 × 86 mm @ 203 dpi)", LabelPrintService.StandardWidthDots, LabelPrintService.StandardHeightDots),
+                FontSize = 11, Foreground = B(0x9C, 0xDC, 0xFE),
                 Margin = new Thickness(0, 0, 0, 12)
             });
 
@@ -1272,6 +1594,10 @@ namespace WIS.UI
 
             Content = root;
             RenderPreview();
+            if (!string.IsNullOrEmpty(initialErrorMessage))
+            {
+                SetStatus(false, initialErrorMessage);
+            }
             Loaded += delegate { RefreshTargets(); };
         }
 
@@ -1306,9 +1632,12 @@ namespace WIS.UI
             {
                 _targetBox.SelectedIndex = 0;
                 _printBtn.IsEnabled = true;
-                bool anyStar = false;
-                foreach (LabelPrintService.PrintTarget t in targets) if (t.IsStar) { anyStar = true; break; }
-                if (!anyStar)
+                bool anyStarOrNet = false;
+                foreach (LabelPrintService.PrintTarget t in targets)
+                {
+                    if (t.IsStar || t.Kind == LabelPrintService.KindNetwork) { anyStarOrNet = true; break; }
+                }
+                if (!anyStarOrNet)
                 {
                     ShowHint(L("LabelStarNotFoundHint", "Star TSP700II nije prepoznat. Proverite da li je izabran pravi štampač."));
                 }

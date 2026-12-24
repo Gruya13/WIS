@@ -1039,6 +1039,7 @@ namespace WIS.UI
         // IsCompleted / IsServiceFinished).
         // =====================================================================
         private const string LabelPrintButtonTag = "WisLabelPrintButton";
+        private const string LabelPreviewButtonTag = "WisLabelPreviewButton";
         private bool _completionLayoutAdapted = false;
 
         private void EnsureLabelPrintButtons()
@@ -1056,43 +1057,69 @@ namespace WIS.UI
                     Panel parent = anchor.Parent as Panel;
                     if (parent == null) continue;
 
-                    bool exists = false;
+                    bool existsPrint = false;
+                    bool existsPreview = false;
                     foreach (object child in parent.Children)
                     {
                         FrameworkElement fe = child as FrameworkElement;
-                        if (fe != null && string.Equals(Convert.ToString(fe.Tag), LabelPrintButtonTag, StringComparison.Ordinal))
-                        {
-                            exists = true;
-                            break;
-                        }
+                        if (fe == null) continue;
+                        string tagStr = Convert.ToString(fe.Tag);
+                        if (string.Equals(tagStr, LabelPrintButtonTag, StringComparison.Ordinal)) existsPrint = true;
+                        if (string.Equals(tagStr, LabelPreviewButtonTag, StringComparison.Ordinal)) existsPreview = true;
                     }
-                    if (exists) continue;
 
                     bool isLarge = anchor.FontSize >= 13;
-                    Button printBtn = new Button
-                    {
-                        Tag = LabelPrintButtonTag,
-                        Background = MainViewModel.CreateFrozenBrush(31, 111, 235),
-                        Foreground = Brushes.White,
-                        BorderBrush = MainViewModel.CreateFrozenBrush(56, 139, 253),
-                        BorderThickness = new Thickness(1),
-                        FontWeight = FontWeights.Bold,
-                        FontSize = isLarge ? 13 : 11,
-                        Padding = isLarge ? new Thickness(16, 10, 16, 10) : new Thickness(14, 6, 14, 6),
-                        Margin = isLarge ? new Thickness(6, 5, 6, 5) : new Thickness(0, 0, 8, 0),
-                        Cursor = Cursors.Hand
-                    };
-                    printBtn.SetBinding(ContentControl.ContentProperty, new System.Windows.Data.Binding("Loc[BtnPrintLabel]"));
-                    printBtn.ToolTip = LocalizationService.Get("TooltipPrintLabel", "Štampa nalepnice sa specifikacijom uređaja na USB štampaču Star TSP700II");
-                    printBtn.Click += (s, e) => ShowLabelPrintDialog();
-
                     int idx = parent.Children.IndexOf(anchor);
-                    parent.Children.Insert(idx < 0 ? 0 : idx, printBtn);
+                    if (idx < 0) idx = 0;
+
+                    if (!existsPrint)
+                    {
+                        Button printBtn = new Button
+                        {
+                            Tag = LabelPrintButtonTag,
+                            Background = MainViewModel.CreateFrozenBrush(31, 111, 235),
+                            Foreground = Brushes.White,
+                            BorderBrush = MainViewModel.CreateFrozenBrush(56, 139, 253),
+                            BorderThickness = new Thickness(1),
+                            FontWeight = FontWeights.Bold,
+                            FontSize = isLarge ? 13 : 11,
+                            Padding = isLarge ? new Thickness(16, 10, 16, 10) : new Thickness(14, 6, 14, 6),
+                            Margin = isLarge ? new Thickness(6, 5, 6, 5) : new Thickness(0, 0, 8, 0),
+                            Cursor = Cursors.Hand
+                        };
+                        printBtn.SetBinding(ContentControl.ContentProperty, new System.Windows.Data.Binding("Loc[BtnPrintLabel]"));
+                        printBtn.ToolTip = LocalizationService.Get("TooltipPrintLabel", "Direktna štampa standardne nalepnice (576×692 px) na podešeni štampač");
+                        Button capturedBtn = printBtn;
+                        printBtn.Click += (s, e) => PrintLabelDirectly(capturedBtn);
+                        parent.Children.Insert(idx, printBtn);
+                        idx++;
+                    }
+
+                    if (!existsPreview)
+                    {
+                        Button previewBtn = new Button
+                        {
+                            Tag = LabelPreviewButtonTag,
+                            Background = MainViewModel.CreateFrozenBrush(33, 38, 45),
+                            Foreground = Brushes.White,
+                            BorderBrush = MainViewModel.CreateFrozenBrush(62, 62, 66),
+                            BorderThickness = new Thickness(1),
+                            FontWeight = FontWeights.SemiBold,
+                            FontSize = isLarge ? 13 : 11,
+                            Padding = isLarge ? new Thickness(14, 10, 14, 10) : new Thickness(12, 6, 12, 6),
+                            Margin = isLarge ? new Thickness(6, 5, 6, 5) : new Thickness(0, 0, 8, 0),
+                            Cursor = Cursors.Hand
+                        };
+                        previewBtn.SetBinding(ContentControl.ContentProperty, new System.Windows.Data.Binding("Loc[BtnPrintLabelPreview]"));
+                        previewBtn.ToolTip = LocalizationService.Get("TooltipPrintLabelPreview", "Otvori Print Preview nalepnice (576×692 px) sa izborom štampača i broja kopija");
+                        previewBtn.Click += (s, e) => ShowLabelPrintDialog();
+                        parent.Children.Insert(idx, previewBtn);
+                    }
                 }
             }
             catch (Exception ex)
             {
-                try { ViewModel.AddLog("WARN", "LabelPrint", "Dugme za štampu nalepnice nije ubačeno: " + ex.Message); } catch { }
+                try { ViewModel.AddLog("WARN", "LabelPrint", "Dugmad za štampu nalepnice nisu ubačena: " + ex.Message); } catch { }
             }
         }
 
@@ -1116,11 +1143,46 @@ namespace WIS.UI
             }
         }
 
+        private async void PrintLabelDirectly(Button triggerBtn)
+        {
+            if (triggerBtn != null) triggerBtn.IsEnabled = false;
+            try
+            {
+                ViewModel.AddLog("INFO", "LabelPrint", "Pokrenuta direktna štampa standardne nalepnice (576×692 px)...");
+                LabelPrintService.DirectPrintResult res = await LabelPrintService.PrintDirectlyAsync(ViewModel);
+                if (res != null && res.Ok)
+                {
+                    ViewModel.AddLog("SUCCESS", "LabelPrint", res.Message);
+                    ViewModel.LiveStatus = "✅ " + res.Message;
+                }
+                else
+                {
+                    string msg = res != null ? res.Message : "Štampa nije uspela.";
+                    ViewModel.AddLog("WARN", "LabelPrint", msg);
+                    ShowLabelPrintDialog(msg);
+                }
+            }
+            catch (Exception ex)
+            {
+                ViewModel.AddLog("ERROR", "LabelPrint", "Greška pri direktnoj štampi nalepnice: " + ex.Message);
+                ShowLabelPrintDialog(ex.Message);
+            }
+            finally
+            {
+                if (triggerBtn != null) triggerBtn.IsEnabled = true;
+            }
+        }
+
         private void ShowLabelPrintDialog()
+        {
+            ShowLabelPrintDialog(null);
+        }
+
+        private void ShowLabelPrintDialog(string initialErrorMessage)
         {
             try
             {
-                LabelPrintWindow dlg = new LabelPrintWindow(this, ViewModel);
+                LabelPrintWindow dlg = new LabelPrintWindow(this, ViewModel, initialErrorMessage);
                 dlg.ShowDialog();
             }
             catch (Exception ex)
