@@ -411,6 +411,7 @@ namespace WIS.UI
             cpu = Regex.Replace(cpu, @"\b\d+(th|st|nd|rd) Gen\s+", "", RegexOptions.IgnoreCase);
             cpu = Regex.Replace(cpu, @"\s+(\d+-Core|Processor)\b.*$", "", RegexOptions.IgnoreCase);
             cpu = Regex.Replace(cpu, @"^(Intel|AMD)\s+", "", RegexOptions.IgnoreCase);
+            cpu = Regex.Replace(cpu, @"\bCore\s+(Ultra\b)", "$1", RegexOptions.IgnoreCase);
             cpu = Regex.Replace(cpu, @"\s+vPro\b.*$", "", RegexOptions.IgnoreCase);
             return cpu.Trim();
         }
@@ -684,6 +685,18 @@ namespace WIS.UI
             return ft;
         }
 
+        private static FormattedText MakeSingleLineFitText(string text, double startSize, double minSize, bool bold, double maxWidth)
+        {
+            double size = startSize;
+            FormattedText probe = MakeText(text, size, bold, 0, 0);
+            while (maxWidth > 0 && probe.WidthIncludingTrailingWhitespace > maxWidth && size > minSize)
+            {
+                size -= 0.5;
+                probe = MakeText(text, size, bold, 0, 0);
+            }
+            return MakeText(text, size, bold, maxWidth, 1);
+        }
+
         /// <summary>Renderuje standardnu nalepnicu fiksnih dimenzija (576 x 692 px, v26).</summary>
         public static BitmapSource RenderLabel(LabelData d, int widthDots)
         {
@@ -751,7 +764,8 @@ namespace WIS.UI
                 {
                     LabelRow lr = d.LeftRows[i];
                     FormattedText lc = MakeText(lr.Caption, bodyFont, true, lCapW, 1);
-                    FormattedText lv = MakeText(lr.Value, bodyFont, false, lColW - (lCapW + cellPadX * 2) - cellPadX * 2, 2);
+                    double lValW = Math.Max(40, lColW - (lCapW + cellPadX * 2) - cellPadX * 2);
+                    FormattedText lv = MakeSingleLineFitText(lr.Value, bodyFont, 15, false, lValW);
                     if (lc.Height > rh) rh = lc.Height;
                     if (lv.Height > rh) rh = lv.Height;
                     lPair = new FormattedText[] { lc, lv };
@@ -760,7 +774,8 @@ namespace WIS.UI
                 {
                     LabelRow rr = d.RightRows[i];
                     FormattedText rc = MakeText(rr.Caption, bodyFont, true, rCapW, 1);
-                    FormattedText rv = MakeText(rr.Value, bodyFont, false, rColW - (rCapW + cellPadX * 2) - cellPadX * 2, 2);
+                    double rValW = Math.Max(40, rColW - (rCapW + cellPadX * 2) - cellPadX * 2);
+                    FormattedText rv = MakeSingleLineFitText(rr.Value, bodyFont, 15, false, rValW);
                     if (rc.Height > rh) rh = rc.Height;
                     if (rv.Height > rh) rh = rv.Height;
                     rPair = new FormattedText[] { rc, rv };
