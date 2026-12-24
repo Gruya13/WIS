@@ -3168,7 +3168,10 @@ namespace WIS.HwTest
                 if (!_uefiBiosRebootRequested)
                 {
                     try { SaveCheckpoint(""); } catch { }
-                    ReconcilePhase5StateAndReportAfterTest();
+                    if (!_autoStressRunning)
+                    {
+                        ReconcilePhase5StateAndReportAfterTest();
+                    }
                 }
                 return;
             }
@@ -5028,20 +5031,24 @@ namespace WIS.HwTest
 
                             if (!_uefiBiosRebootRequested && !_phase5ThermalCritical)
                             {
+                                HwTestLogger.Info("P5_TRACE", "Before EmitPhase5Step(P5.Stress)");
                                 EmitPhase5Step("P5.Stress", HwTestLocalization.Pick("Stres test (Disk, RAM, CPU 30s, GPU 3D)", "压力测试（磁盘、内存、CPU 30s、GPU 3D）"),
                                     _autoStressCancel.IsCancelled ? "SKIPPED_USER" : (stressWarn ? "WARN" : "OK"), "");
+                                HwTestLogger.Info("P5_TRACE", "After EmitPhase5Step(P5.Stress)");
                             }
                         }
                     }
                 }
                 finally
                 {
+                    HwTestLogger.Info("P5_TRACE", "Before finally Dispatcher.Invoke(SetAutoControlsBusy=false)");
                     Dispatcher.Invoke(new Action(() =>
                     {
                         _autoStressRunning = false;
                         SetAutoControlsBusy(false);
                         UpdateSummaryBadge();
                     }));
+                    HwTestLogger.Info("P5_TRACE", "After finally Dispatcher.Invoke(SetAutoControlsBusy=false)");
                 }
 
                 if (_uefiBiosRebootRequested || _uefiBiosPromptOpen)
@@ -5060,7 +5067,9 @@ namespace WIS.HwTest
                 }
 
                 // V344-01: Pre prelaska na P5.Peripherals proveri gate i osvezi probu ako su drajveri spremni
+                HwTestLogger.Info("P5_TRACE", "Before gateBeforePeripherals = EvaluateEffectiveDriverGateState()");
                 DriverGateState gateBeforePeripherals = EvaluateEffectiveDriverGateState();
+                HwTestLogger.Info("P5_TRACE", "After gateBeforePeripherals (IsUnlocked=" + (gateBeforePeripherals != null ? gateBeforePeripherals.IsUnlocked.ToString() : "null") + ")");
                 if (gateBeforePeripherals != null && gateBeforePeripherals.IsUnlocked && !_hardwareProbeRefreshedAfterDrivers)
                 {
                     Dispatcher.Invoke(new Action(() =>
@@ -5134,6 +5143,7 @@ namespace WIS.HwTest
                 // V344-01: Ako drajveri jos nisu spremni, NE oglasavaj interaktivne testove spremnim
                 if (gateBeforePeripherals != null && !gateBeforePeripherals.IsUnlocked)
                 {
+                    HwTestLogger.Info("P5_TRACE", "gateBeforePeripherals BLOCKED -> Dispatcher.Invoke(RefreshDriverGateUi)");
                     string gateBlockReason = !string.IsNullOrEmpty(gateBeforePeripherals.ReasonTitle)
                         ? gateBeforePeripherals.ReasonTitle
                         : HwTestLocalization.Pick("Čeka se završetak instalacije drajvera", "正在等待驱动程序安装完成");
@@ -5149,6 +5159,7 @@ namespace WIS.HwTest
                                 gateBlockReason);
                         }
                     }));
+                    HwTestLogger.Info("P5_TRACE", "gateBeforePeripherals BLOCKED return");
                     return;
                 }
 

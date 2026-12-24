@@ -167,17 +167,19 @@ namespace WIS.UI
                     _cachedLocalDriverGate = evaluated;
                     _lastDriverGateEvalUtc = DateTime.UtcNow;
 
-                    if (changed && _embeddedHwTestShell != null &&
-                        Dispatcher != null && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+            // Zabrani reentrant ping-pong: ako je refresh iz UI vec zakazan, pusti ga bez dupliranja
+            if (changed && _embeddedHwTestShell != null &&
+                (DateTime.UtcNow - _lastDriverGateEvalUtc).TotalMilliseconds >= 0 &&
+                Dispatcher != null && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+            {
+                Dispatcher.BeginInvoke((Action)delegate
+                {
+                    if (_embeddedHwTestShell != null)
                     {
-                        Dispatcher.BeginInvoke((Action)delegate
-                        {
-                            if (_embeddedHwTestShell != null)
-                            {
-                                _embeddedHwTestShell.RefreshDriverGateUi();
-                            }
-                        });
+                        _embeddedHwTestShell.RefreshDriverGateUi();
                     }
+                });
+            }
                 }
                 catch { }
                 finally
@@ -464,9 +466,9 @@ namespace WIS.UI
                 int normalWarnCount = 0;
                 int bgWarnCount = 0;
 
-                for (int i = 0; i < 60; i++) // 30s prozor praćenja prelaza u Fazu 5
+                for (int i = 0; i < 1800; i++) // do 30 min praćenja UI niti
                 {
-                    Thread.Sleep(500);
+                    Thread.Sleep(i < 60 ? 500 : 1000);
                     if (Dispatcher == null || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) break;
 
                     if (Interlocked.CompareExchange(ref normalInFlight, 1, 0) == 0)
@@ -574,6 +576,8 @@ namespace WIS.UI
 
                     ModelProfileClient client = new ModelProfileClient();
                     HwTestLogger.Initialize(client.HubBaseUrl);
+                    HwTestLogger.Info("UI_BUILD", "WIS.UI P5_TRACE+UI_WATCHDOG build active (v2)");
+                    EnsureP5UiWatchdogStarted();
                     _embeddedHwTestShell = new HwTestShell(@"C:\setup\hwtest-result.json", model, serial, mfg, sku, client);
                     _embeddedHwTestShell.SetUefiBiosRebootHandler(HandlePhase5UefiBiosRebootRequest);
                     _embeddedHwTestShell.SetInteractiveTestsGateProvider(EvaluateInteractiveTestsDriverGate);
