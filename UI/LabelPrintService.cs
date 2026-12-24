@@ -457,16 +457,33 @@ namespace WIS.UI
 
         private static string FormatGpuShort(string gpuName, bool integrated)
         {
-            string g = Clean(gpuName);
-            if (g.Length == 0) return "";
+            string raw = Clean(gpuName);
+            if (raw.Length == 0) return "";
+            string vendor = "";
+            if (raw.IndexOf("Intel", StringComparison.OrdinalIgnoreCase) >= 0) vendor = "Intel";
+            else if (raw.IndexOf("AMD", StringComparison.OrdinalIgnoreCase) >= 0) vendor = "AMD";
+            else if (raw.IndexOf("NVIDIA", StringComparison.OrdinalIgnoreCase) >= 0) vendor = "NVIDIA";
+
+            string g = raw;
             g = Regex.Replace(g, @"^(Intel|AMD|NVIDIA)\s+", "", RegexOptions.IgnoreCase);
             g = Regex.Replace(g, @"^GeForce\s+", "", RegexOptions.IgnoreCase);
             g = Regex.Replace(g, @"\s+Laptop\s+GPU\b", "", RegexOptions.IgnoreCase);
             g = Regex.Replace(g, @"\s+Mobile\b", "", RegexOptions.IgnoreCase);
-            g = Regex.Replace(g, @"\s+Graphics\b", "", RegexOptions.IgnoreCase);
+            g = Regex.Replace(g, @"\bGraphics\b", "", RegexOptions.IgnoreCase);
+            g = Regex.Replace(g, @"\bGraphic\b", "", RegexOptions.IgnoreCase);
             g = Regex.Replace(g, @"\s+Max-Q.*$", "", RegexOptions.IgnoreCase);
-            if (integrated && g.IndexOf("Iris Xe", StringComparison.OrdinalIgnoreCase) >= 0) return "Iris Xe";
-            return g.Trim();
+            g = Regex.Replace(g, @"\s+", " ").Trim();
+
+            if (integrated)
+            {
+                if (g.IndexOf("Iris Xe", StringComparison.OrdinalIgnoreCase) >= 0) return "Iris Xe";
+                if (g.Length == 0) return vendor.Length > 0 ? vendor + " GPU" : "iGPU";
+                if (string.Equals(g, "Arc", StringComparison.OrdinalIgnoreCase)) return "Intel Arc";
+                if (string.Equals(g, "Radeon", StringComparison.OrdinalIgnoreCase)) return "AMD Radeon";
+                if (string.Equals(g, "GPU", StringComparison.OrdinalIgnoreCase) && vendor.Length > 0) return vendor + " GPU";
+            }
+            if (g.Length == 0) return vendor.Length > 0 ? vendor + " GPU" : "GPU";
+            return g;
         }
 
         private static void AddGpuRow(LabelData d, string gpuName, string vram)
