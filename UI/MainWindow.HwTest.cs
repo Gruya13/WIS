@@ -439,13 +439,103 @@ namespace WIS.UI
             }
         }
 
+        private static int _p5WatchdogStarted = 0;
+        private static volatile string _p5WatchdogStage = "init";
+        private static long _p5NormalHeartbeatTicks = 0;
+        private static long _p5BgHeartbeatTicks = 0;
+
+        private static void SetP5WatchdogStage(string stage)
+        {
+            _p5WatchdogStage = stage ?? "";
+        }
+
+        private void EnsureP5UiWatchdogStarted()
+        {
+            if (Interlocked.CompareExchange(ref _p5WatchdogStarted, 1, 0) != 0) return;
+
+            long nowTicks = DateTime.UtcNow.Ticks;
+            Interlocked.Exchange(ref _p5NormalHeartbeatTicks, nowTicks);
+            Interlocked.Exchange(ref _p5BgHeartbeatTicks, nowTicks);
+
+            Thread wd = new Thread((ThreadStart)delegate
+            {
+                int normalInFlight = 0;
+                int bgInFlight = 0;
+                int normalWarnCount = 0;
+                int bgWarnCount = 0;
+
+                for (int i = 0; i < 60; i++) // 30s prozor praćenja prelaza u Fazu 5
+                {
+                    Thread.Sleep(500);
+                    if (Dispatcher == null || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) break;
+
+                    if (Interlocked.CompareExchange(ref normalInFlight, 1, 0) == 0)
+                    {
+                        try
+                        {
+                            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Normal, (Action)delegate
+                            {
+                                Interlocked.Exchange(ref _p5NormalHeartbeatTicks, DateTime.UtcNow.Ticks);
+                                Interlocked.Exchange(ref normalInFlight, 0);
+                            });
+                        }
+                        catch
+                        {
+                            Interlocked.Exchange(ref normalInFlight, 0);
+                        }
+                    }
+
+                    if (Interlocked.CompareExchange(ref bgInFlight, 1, 0) == 0)
+                    {
+                        try
+                        {
+                            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, (Action)delegate
+                            {
+                                Interlocked.Exchange(ref _p5BgHeartbeatTicks, DateTime.UtcNow.Ticks);
+                                Interlocked.Exchange(ref bgInFlight, 0);
+                            });
+                        }
+                        catch
+                        {
+                            Interlocked.Exchange(ref bgInFlight, 0);
+                        }
+                    }
+
+                    long cur = DateTime.UtcNow.Ticks;
+                    long normalAgeMs = (cur - Interlocked.Read(ref _p5NormalHeartbeatTicks)) / TimeSpan.TicksPerMillisecond;
+                    long bgAgeMs = (cur - Interlocked.Read(ref _p5BgHeartbeatTicks)) / TimeSpan.TicksPerMillisecond;
+
+                    if (normalAgeMs >= 3000 && normalWarnCount < 5)
+                    {
+                        normalWarnCount++;
+                        HwTestLogger.Warn("UI_WATCHDOG", string.Format(
+                            "NORMAL UI nit ne odgovara: normal_age_ms={0} | bg_age_ms={1} | stage='{2}'",
+                            normalAgeMs, bgAgeMs, _p5WatchdogStage));
+                    }
+                    else if (normalAgeMs < 1500 && bgAgeMs >= 3000 && bgWarnCount < 5)
+                    {
+                        bgWarnCount++;
+                        HwTestLogger.Warn("UI_WATCHDOG", string.Format(
+                            "BACKGROUND Dispatcher izgladneo (NORMAL radi!): normal_age_ms={0} | bg_age_ms={1} | stage='{2}'",
+                            normalAgeMs, bgAgeMs, _p5WatchdogStage));
+                    }
+                }
+            });
+            wd.IsBackground = true;
+            wd.Name = "P5UiWatchdog";
+            wd.Start();
+        }
+
         private void OnHwTestPhase5LiveStatusChanged(string liveStatus)
         {
             if (string.IsNullOrEmpty(liveStatus)) return;
+            EnsureP5UiWatchdogStarted();
+            SetP5WatchdogStage("LiveStatus.Queue");
             if (Dispatcher != null && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
             {
                 Dispatcher.BeginInvoke((Action)delegate
                 {
+                    SetP5WatchdogStage("LiveStatus.UiStart");
                     if (ViewModel == null) return;
                     ViewModel.LiveStatus = liveStatus;
                     if (!string.IsNullOrEmpty(ViewModel.SubPhase) &&
@@ -453,6 +543,7 @@ namespace WIS.UI
                     {
                         ViewModel.SubPhase = "Čekaju interaktivni testovi...";
                     }
+                    SetP5WatchdogStage("LiveStatus.UiDone");
                 });
             }
         }
@@ -969,16 +1060,24 @@ namespace WIS.UI
             if (_phase5UefiRebootInProgress || _phase5EmergencySkipAuthorized) return;
             if (Dispatcher == null || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
 
+            EnsureP5UiWatchdogStarted();
+            SetP5WatchdogStage("PendingReq.QueueBg");
+            HwTestLogger.Info("P5_TRACE", "OnPendingInteractiveTestsRequired enter (count=" + (pendingNames != null ? pendingNames.Count : 0) + ")");
+
             Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, (Action)(() =>
             {
+                SetP5WatchdogStage("PendingReq.BgStart");
+                HwTestLogger.Info("P5_TRACE", "OnPendingInteractiveTestsRequired BG callback start");
                 if (_phase5UefiRebootInProgress || _phase5EmergencySkipAuthorized) return;
 
+                SetP5WatchdogStage("PendingReq.GetPending");
                 List<string> currentPending = (pendingNames != null && pendingNames.Count > 0)
                     ? pendingNames
                     : GetPendingInteractiveHwTestNames();
 
                 if (currentPending == null || currentPending.Count == 0)
                 {
+                    SetP5WatchdogStage("PendingReq.HideWarning");
                     HidePendingInteractiveTestsWarning();
                     return;
                 }
@@ -1002,11 +1101,15 @@ namespace WIS.UI
                         catch { }
                     }
                     if (manualTotal <= 0) manualTotal = currentPending.Count;
+                    SetP5WatchdogStage("PendingReq.VmIsCompleted");
                     ViewModel.IsCompleted = false;
+                    SetP5WatchdogStage("PendingReq.VmSubPhase");
                     ViewModel.SubPhase = string.Format(LocalizationService.Get("HwTPendingInteractiveSubPhase", "Čekaju obavezni interaktivni testovi ({0})..."), currentPending.Count);
+                    SetP5WatchdogStage("PendingReq.VmLiveStatus");
                     ViewModel.LiveStatus = string.Format("Faza 5: Čeka operatera za interaktivne testove ({0}/{1})", manualDone, manualTotal);
                     if (!alreadyVisibleSame)
                     {
+                        SetP5WatchdogStage("PendingReq.VmAddLog");
                         ViewModel.AddLog("WARN", "Hardver", string.Format(
                             "Automatski proces je završen; obavezni interaktivni testovi čekaju servisera ({0}): {1}",
                             currentPending.Count,
@@ -1016,12 +1119,15 @@ namespace WIS.UI
 
                 if (!alreadyVisibleSame)
                 {
+                    SetP5WatchdogStage("PendingReq.ShowWarning");
                     HwTestLogger.Info("P5_OVERLAY", "Pozivam ShowPendingInteractiveTestsWarning (banner + tab switch, bez full-screen alpha overlay-a)...");
                     ShowPendingInteractiveTestsWarning(currentPending, false, true);
+                    SetP5WatchdogStage("PendingReq.TabSwitch");
                     if (MainTabControl != null && _hwTestTabItem != null && MainTabControl.SelectedItem != _hwTestTabItem)
                     {
                         try { MainTabControl.SelectedItem = _hwTestTabItem; } catch { }
                     }
+                    SetP5WatchdogStage("PendingReq.Done");
                     HwTestLogger.Info("P5_OVERLAY", "P5 upozorenje prikazano uspešno.");
                 }
             }));
