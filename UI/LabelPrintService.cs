@@ -56,7 +56,7 @@ namespace WIS.UI
             Transport = "Network";
             Emulation = "EscPos";
             PrinterName = "";
-            Host = "192.168.170.240";
+            Host = "192.168.180.240";
             Port = 9100;
             Copies = 1;
             WidthDots = 576;
@@ -1073,38 +1073,53 @@ namespace WIS.UI
                 };
             }
 
-            PrintTarget target = targets[0];
+            byte[] payload;
             try
             {
                 LabelData data = BuildFromViewModel(vm, cfg);
                 BitmapSource bmp = RenderLabel(data, cfg.WidthDots);
-                byte[] payload = BuildPrinterData(bmp, cfg.Copies, cfg.IsStarLine);
-                string err = await SendAsync(target, payload);
-                if (err == null)
-                {
-                    return new DirectPrintResult
-                    {
-                        Ok = true,
-                        TargetDisplay = target.Display,
-                        Message = string.Format(LocalizationService.Get("LabelPrinted", "Poslato na {0} (kopija: {1})."), target.Display, cfg.Copies)
-                    };
-                }
-                return new DirectPrintResult
-                {
-                    Ok = false,
-                    TargetDisplay = target.Display,
-                    Message = err
-                };
+                payload = BuildPrinterData(bmp, cfg.Copies, cfg.IsStarLine);
             }
             catch (Exception ex)
             {
                 return new DirectPrintResult
                 {
                     Ok = false,
-                    TargetDisplay = target.Display,
-                    Message = "Greška pri štampi: " + ex.Message
+                    TargetDisplay = targets[0].Display,
+                    Message = "Greška pri pripremi nalepnice: " + ex.Message
                 };
             }
+
+            string lastErr = null;
+            string lastDisplay = targets[0].Display;
+            foreach (PrintTarget target in targets)
+            {
+                lastDisplay = target.Display;
+                try
+                {
+                    string err = await SendAsync(target, payload);
+                    if (err == null)
+                    {
+                        return new DirectPrintResult
+                        {
+                            Ok = true,
+                            TargetDisplay = target.Display,
+                            Message = string.Format(LocalizationService.Get("LabelPrinted", "Poslato na {0} (kopija: {1})."), target.Display, cfg.Copies)
+                        };
+                    }
+                    lastErr = err;
+                }
+                catch (Exception ex)
+                {
+                    lastErr = "Greška pri štampi: " + ex.Message;
+                }
+            }
+            return new DirectPrintResult
+            {
+                Ok = false,
+                TargetDisplay = lastDisplay,
+                Message = lastErr ?? "Štampa nije uspela."
+            };
         }
 
         #endregion
@@ -1310,15 +1325,30 @@ namespace WIS.UI
 
             if (cfg != null && !string.IsNullOrEmpty(cfg.Host))
             {
+                int port = cfg.Port > 0 ? cfg.Port : 9100;
                 PrintTarget net = new PrintTarget
                 {
                     Kind = KindNetwork,
                     Path = cfg.Host,
-                    Port = cfg.Port,
-                    Display = string.Format("Mreža: {0}:{1}", cfg.Host, cfg.Port)
+                    Port = port,
+                    Display = string.Format("Mreža: {0}:{1}", cfg.Host, port)
                 };
                 if (string.Equals(cfg.Transport, "Network", StringComparison.OrdinalIgnoreCase)) result.Insert(0, net);
                 else result.Add(net);
+
+                // Fallback za računare na 192.168.170.0/24 preko DST-NAT-a na mikrotik-ax2 (192.168.170.147:9100 -> 192.168.180.240:9100)
+                if (string.Equals(cfg.Host, "192.168.180.240", StringComparison.Ordinal))
+                {
+                    PrintTarget natNet = new PrintTarget
+                    {
+                        Kind = KindNetwork,
+                        Path = "192.168.170.147",
+                        Port = port,
+                        Display = string.Format("Mreža (170→180): 192.168.170.147:{0}", port)
+                    };
+                    if (string.Equals(cfg.Transport, "Network", StringComparison.OrdinalIgnoreCase)) result.Insert(1, natNet);
+                    else result.Add(natNet);
+                }
             }
             return result;
         }
