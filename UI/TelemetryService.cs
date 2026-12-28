@@ -822,6 +822,7 @@ namespace WIS.UI
 
         private string _hubUrl;
         private string _hubVersion;
+        private string _publicHubUrl;
         private int _hubPort = 8080;
         private string _clientToken = null;
         private bool _isEnabled = true;
@@ -911,6 +912,12 @@ namespace WIS.UI
         {
             get { lock (_stateLock) return _hubVersion; }
             private set { lock (_stateLock) _hubVersion = value; }
+        }
+
+        public string PublicHubUrl
+        {
+            get { lock (_stateLock) return _publicHubUrl; }
+            private set { lock (_stateLock) _publicHubUrl = value; }
         }
 
         public bool IsConnected
@@ -1154,7 +1161,8 @@ namespace WIS.UI
                     {
                         string testUrl = string.Format("http://{0}:{1}", candIp, p);
                         string discoveredVer;
-                        if (ProbeHub(testUrl, out discoveredVer))
+                        string discoveredPublicUrl;
+                        if (ProbeHub(testUrl, out discoveredVer, out discoveredPublicUrl))
                         {
                             _hubPort = p;
                             HubUrl = testUrl;
@@ -1162,8 +1170,9 @@ namespace WIS.UI
                             {
                                 HubVersion = discoveredVer;
                             }
+                            PublicHubUrl = discoveredPublicUrl;
                             _consecutiveFailures = 0;
-                            NotifyHubStatusChanged(testUrl, HubVersion, true);
+                            NotifyHubStatusChanged(testUrl, HubVersion, true, PublicHubUrl);
                             if (!_benchmarkFetched)
                             {
                                 FetchBenchmarkBaselineAsync(testUrl);
@@ -1249,7 +1258,14 @@ namespace WIS.UI
 
         private bool ProbeHub(string baseUrl, out string hubVersion)
         {
+            string ignoredPublicUrl;
+            return ProbeHub(baseUrl, out hubVersion, out ignoredPublicUrl);
+        }
+
+        private bool ProbeHub(string baseUrl, out string hubVersion, out string publicUrl)
+        {
             hubVersion = null;
+            publicUrl = null;
             try
             {
                 var req = (HttpWebRequest)WebRequest.Create(baseUrl + "/api/status");
@@ -1274,6 +1290,16 @@ namespace WIS.UI
                                         if (m.Success)
                                         {
                                             hubVersion = m.Groups[1].Value.Trim();
+                                        }
+                                        var mp = Regex.Match(body, "\"public_url\"\\s*:\\s*\"([^\"]+)\"");
+                                        if (mp.Success)
+                                        {
+                                            string candidate = mp.Groups[1].Value.Trim().TrimEnd('/');
+                                            if (candidate.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                                                candidate.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                                            {
+                                                publicUrl = candidate;
+                                            }
                                         }
                                     }
                                 }
@@ -2269,6 +2295,22 @@ namespace WIS.UI
             @"[\u3400-\u4DBF\u4E00-\u9FFF\u3000-\u303F\uFF00-\uFFEF]",
             RegexOptions.Compiled);
 
+        private static string ReadStringPropertySafe(object target, string propertyName)
+        {
+            if (target == null || string.IsNullOrEmpty(propertyName)) return "";
+            try
+            {
+                System.Reflection.PropertyInfo prop = target.GetType().GetProperty(propertyName);
+                if (prop != null && prop.CanRead)
+                {
+                    object val = prop.GetValue(target, null);
+                    return val != null ? val.ToString().Trim() : "";
+                }
+            }
+            catch { }
+            return "";
+        }
+
         private static bool ReadBoolPropertySafe(object target, string propertyName)
         {
             if (target == null || string.IsNullOrEmpty(propertyName)) return false;
@@ -2779,6 +2821,41 @@ namespace WIS.UI
             hw["esim"] = ReadBoolPropertySafe(hwInfoObj, "HasEsim");
             hw["smart_card"] = ReadBoolPropertySafe(hwInfoObj, "HasSmartCard");
             hw["nfc"] = ReadBoolPropertySafe(hwInfoObj, "HasNfc");
+            bool backlit = ReadBoolPropertySafe(hwInfoObj, "HasBacklitKeyboard");
+            if (!backlit && hwInfoObj != null)
+            {
+                try
+                {
+                    var prop = hwInfoObj.GetType().GetProperty("BacklitKeyboardConfirmed");
+                    if (prop != null && prop.CanRead)
+                    {
+                        object bval = prop.GetValue(hwInfoObj, null);
+                        if (bval is bool && (bool)bval) backlit = true;
+                    }
+                }
+                catch { }
+            }
+            hw["backlit_keyboard"] = backlit;
+
+            string gpu1 = ReadStringPropertySafe(hwInfoObj, "GpuPrimary");
+            if (!IsPlaceholderHwValue(gpu1))
+            {
+                string gpu1Vram = ReadStringPropertySafe(hwInfoObj, "GpuPrimaryVram");
+                hw["gpu"] = gpu1;
+                if (!IsPlaceholderHwValue(gpu1Vram)) hw["gpu_vram"] = gpu1Vram;
+            }
+            string gpu2 = ReadStringPropertySafe(hwInfoObj, "GpuSecondary");
+            if ((ReadBoolPropertySafe(hwInfoObj, "HasDualGpu") || !IsPlaceholderHwValue(gpu2)) && !IsPlaceholderHwValue(gpu2))
+            {
+                string gpu2Vram = ReadStringPropertySafe(hwInfoObj, "GpuSecondaryVram");
+                hw["gpu_secondary"] = gpu2;
+                if (!IsPlaceholderHwValue(gpu2Vram)) hw["gpu_secondary_vram"] = gpu2Vram;
+            }
+            string batWear = ReadStringPropertySafe(hwInfoObj, "BatteryWear");
+            if (!IsPlaceholderHwValue(batWear))
+            {
+                hw["battery_wear"] = batWear;
+            }
             return hw;
         }
 
@@ -4148,7 +4225,7 @@ namespace WIS.UI
             return ok;
         }
 
-        private void NotifyHubStatusChanged(string hubUrl, string hubVersion, bool isConnected)
+        private void NotifyHubStatusChanged(string hubUrl, string hubVersion, bool isConnected, string publicUrl = null)
         {
             if (_viewModel == null) return;
             try
@@ -4157,12 +4234,12 @@ namespace WIS.UI
                 {
                     _dispatcher.BeginInvoke((Action)delegate
                     {
-                        try { _viewModel.UpdateServiceHubConnection(hubUrl, hubVersion, isConnected); } catch { }
+                        try { _viewModel.UpdateServiceHubConnection(hubUrl, hubVersion, isConnected, publicUrl); } catch { }
                     });
                 }
                 else
                 {
-                    _viewModel.UpdateServiceHubConnection(hubUrl, hubVersion, isConnected);
+                    _viewModel.UpdateServiceHubConnection(hubUrl, hubVersion, isConnected, publicUrl);
                 }
             }
             catch { }

@@ -1,251 +1,341 @@
 """
 tests.test_dashboard_ui
 =======================
-Testovi za verifikaciju Web Dashboard interfejsa (HTML5/CSS3/Vanilla JS).
-Proverava Tab Navigaciju, WIS Builder, Win11 Zakrpe, OEM/Garanciju, AGY podršku i modale.
+Testovi za verifikaciju redizajniranog 6-sekcijskog ServiceHub Web Dashboard-a
+(HTML5/CSS3/Vanilla JS, Precision Dark + Light tema, zero-dependency, WIS-TASK-282).
+
+Proverava:
+- DOCTYPE, naslov, `ServisHub v{VERSION}`, 0 emoji, 0 eksternih CDN/http(s) resursa,
+  0 `window.prompt`/`window.alert`/`window.confirm` poziva.
+- Čist build bez zaostalih placeholder-a i bez starog `dashboard.css`/`dashboard.js`.
+- Sintaksnu ispravnost spojenog JS-a preko `node --check` (ako je `node` dostupan).
+- Svih 6 sekcija, desktop + mobile navigaciju, `switchSection` i `switchTab`.
+- Precision Dark + Light temu, čiste inline SVG ikonice (`WIS_ICONS`), `@media print` i
+  `#print-certificate-root`.
+- Flotu (KPI, filteri, Table/Grid toggle, Bulk bar + `device_ids`, `td[data-label]`).
+- Klizni Cockpit Drawer (5 tabova, 1 Hz screen mirror, fullscreen modal, Live SSE terminal,
+  svih 11 daljinskih komandi + ACK istorija, Servisni Karton + Print/PDF, Istorija + AGY forma).
+- Arhivu Kartona, Drajvere & Model DNA (svih 5 OEM vendora), Windows Zakrpe, WIS Medijum
+  (`ZASTICENO`), Analitiku & Sistem (`server_vitals`, inline SVG), Admin Token i Confirm modale.
+- Očuvani `// WIS_STATUS_CONTRACT_START` i `// WIS_STATUS_CONTRACT_END`.
 """
 
+import re
+import shutil
+import subprocess
+import tempfile
 import unittest
-from servishub.web.dashboard import HTML_DASHBOARD
+import os
+
+from servishub.web.dashboard import HTML_DASHBOARD, build_dashboard_html
 from servishub.version import VERSION
 
 
-class TestDashboardUI(unittest.TestCase):
-    """Testovi za HTML_DASHBOARD konstantu."""
+EXPECTED_REMOTE_COMMANDS = (
+    "unlock_driver_gate",
+    "retry_phase",
+    "jump_to_phase",
+    "re_resolve_drivers",
+    "reboot_and_resume",
+    "apply_payload_update",
+    "skip_step",
+    "cancel",
+    "abort",
+    "reboot_pxe",
+    "reboot_uefi",
+)
 
-    def test_01_doctype_and_title(self):
+EXPECTED_OEM_VENDORS = ("HP", "Dell", "Lenovo", "Fujitsu", "Microsoft")
+
+EXPECTED_SECTIONS = ("fleet", "records", "drivers", "updates", "wis", "analytics")
+
+EXPECTED_COCKPIT_TABS = ("overview", "monitor", "logs", "commands", "report", "history")
+
+EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+
+
+class TestDashboardUI(unittest.TestCase):
+    """Testovi za spojeni 6-sekcijski HTML_DASHBOARD."""
+
+    def test_01_doctype_title_zero_dependency_and_no_legacy_refs(self):
         self.assertIn("<!DOCTYPE html>", HTML_DASHBOARD)
         self.assertIn("<title>WIS Service | ServisHub Centralni Sistem</title>", HTML_DASHBOARD)
         self.assertIn("ServisHub v" + VERSION, HTML_DASHBOARD)
 
-    def test_02_tab_navigation_structure(self):
-        # 3 taba u navigaciji
-        self.assertIn('id="tab-btn-fleet"', HTML_DASHBOARD)
-        self.assertIn('id="tab-btn-wis"', HTML_DASHBOARD)
-        self.assertIn('id="tab-btn-updates"', HTML_DASHBOARD)
-        self.assertIn("Radionička Flota & Telemetrija", HTML_DASHBOARD)
-        self.assertIn("WIS Centar (ISO & USB Builder)", HTML_DASHBOARD)
-        self.assertIn("Windows 11 Zakrpe", HTML_DASHBOARD)
+        # Nema nepopunjenih build placeholder-a
+        for placeholder in (
+            "<!-- __DASHBOARD_CSS__ -->",
+            "<!-- __DASHBOARD_JS__ -->",
+            "__WIS_VERSION__",
+        ):
+            self.assertNotIn(placeholder, HTML_DASHBOARD)
 
-        # 3 sekcije sadržaja tabova
-        self.assertIn('id="tab-fleet"', HTML_DASHBOARD)
-        self.assertIn('id="tab-wis"', HTML_DASHBOARD)
-        self.assertIn('id="tab-updates"', HTML_DASHBOARD)
+        # Stari dashboard.css / dashboard.js nisu uključeni u spojeni HTML
+        self.assertNotIn("dashboard.css", HTML_DASHBOARD)
+        self.assertNotIn("dashboard.js", HTML_DASHBOARD)
 
-        # switchTab funkcija
-        self.assertIn("function switchTab(tabId)", HTML_DASHBOARD)
+        # 0 emoji karaktera
+        emojis = EMOJI_RE.findall(HTML_DASHBOARD)
+        self.assertEqual(emojis, [], f"Pronađeni emoji karakteri u HTML_DASHBOARD: {set(emojis)}")
 
-    def test_03_fleet_telemetry_and_badges(self):
-        # Osnovni fleet elementi
-        self.assertIn('id="fleet-grid"', HTML_DASHBOARD)
-        self.assertIn('id="stat-total"', HTML_DASHBOARD)
-        self.assertIn('id="stat-active"', HTML_DASHBOARD)
-        self.assertIn('id="stat-done"', HTML_DASHBOARD)
+        # 0 eksternih CDN / http(s) script ili link referenci
+        external_refs = re.findall(
+            r"<(?:script|link)[^>]*(?:src|href)=[\"']https?://[^\"']+[\"']",
+            HTML_DASHBOARD,
+            re.IGNORECASE,
+        )
+        self.assertEqual(external_refs, [], f"Pronađene eksterne reference: {external_refs}")
 
-        # OEM & Garancija bedževi
-        self.assertIn("Premier Onsite", HTML_DASHBOARD)
-        self.assertIn("U Garanciji", HTML_DASHBOARD)
-        self.assertIn("Van Garancije", HTML_DASHBOARD)
+        # 0 nativnih browser dijaloga
+        self.assertNotIn("window.prompt(", HTML_DASHBOARD)
+        self.assertNotIn("window.alert(", HTML_DASHBOARD)
+        self.assertNotIn("window.confirm(", HTML_DASHBOARD)
 
-        # Izvor drajvera bedževi
-        self.assertIn("Lenovo SCCM ZFS Keš", HTML_DASHBOARD)
-        self.assertIn("Microsoft Catalog", HTML_DASHBOARD)
+        # Dinamički build vraća isti sadržaj
+        self.assertEqual(build_dashboard_html(), HTML_DASHBOARD)
 
-        # AGY podrška
-        self.assertIn("Servisiran (AGY)", HTML_DASHBOARD)
-        self.assertIn("Kvar (AGY)", HTML_DASHBOARD)
-        self.assertIn("Sažetak AGY Dijagnostike / Intervencije", HTML_DASHBOARD)
-        self.assertIn("Istorija / Dnevnik", HTML_DASHBOARD)
+    def test_02_six_sections_and_navigation(self):
+        for sec in EXPECTED_SECTIONS:
+            self.assertIn(f'id="sec-{sec}"', HTML_DASHBOARD)
+            self.assertIn(f'id="nav-{sec}"', HTML_DASHBOARD)
+            self.assertIn(f'id="mnav-{sec}"', HTML_DASHBOARD)
+            self.assertIn(f'data-nav-section="{sec}"', HTML_DASHBOARD)
 
-    def test_04_wis_center_iso_and_usb_builder(self):
-        # WIS ISO info i download
-        self.assertIn("/api/wis/iso/info", HTML_DASHBOARD)
-        self.assertIn("/api/wis/iso/download", HTML_DASHBOARD)
-        self.assertIn('id="wis-iso-filename"', HTML_DASHBOARD)
-        self.assertIn('id="wis-iso-version"', HTML_DASHBOARD)
-        self.assertIn('id="wis-iso-size"', HTML_DASHBOARD)
-        self.assertIn('id="wis-iso-sha256"', HTML_DASHBOARD)
-        self.assertIn('id="wis-iso-status-badge"', HTML_DASHBOARD)
+        self.assertIn("function switchSection(", HTML_DASHBOARD)
+        self.assertIn("window.switchSection", HTML_DASHBOARD)
+        self.assertIn("window.switchTab", HTML_DASHBOARD)
 
-        # Interaktivni UEFI USB Builder
-        self.assertIn("/api/wis/usb/list", HTML_DASHBOARD)
-        self.assertIn('id="wis-usb-select"', HTML_DASHBOARD)
-        self.assertIn('id="wis-confirm-wipe"', HTML_DASHBOARD)
-        self.assertIn('id="btn-burn-usb"', HTML_DASHBOARD)
-        self.assertIn("Potvrđujem brisanje svih podataka sa izabranog USB diska", HTML_DASHBOARD)
-        self.assertIn("Kreiraj Butabilni USB", HTML_DASHBOARD)
+    def test_03_theme_svg_icons_and_print_styles(self):
+        # Precision Dark + Light tema
+        self.assertIn('[data-theme="dark"]', HTML_DASHBOARD)
+        self.assertIn('[data-theme="light"]', HTML_DASHBOARD)
+        self.assertIn('data-theme="dark"', HTML_DASHBOARD)
+        self.assertIn('id="btn-theme-toggle"', HTML_DASHBOARD)
+        self.assertIn("servisHubTheme", HTML_DASHBOARD)
 
-        # USB Burn SSE i POST
-        self.assertIn("/api/wis/usb/burn", HTML_DASHBOARD)
-        self.assertIn("/api/wis/usb/progress", HTML_DASHBOARD)
-        self.assertIn('id="wis-burn-progress-box"', HTML_DASHBOARD)
-        self.assertIn('id="wis-burn-bar-fill"', HTML_DASHBOARD)
+        # Čiste inline SVG ikonice
+        self.assertIn("window.WIS_ICONS =", HTML_DASHBOARD)
+        self.assertIn("hydrateIcons", HTML_DASHBOARD)
 
-    def test_05_windows_11_updates_tab(self):
-        # API i status
-        self.assertIn("/api/updates/status", HTML_DASHBOARD)
-        self.assertIn('id="updates-status-text"', HTML_DASHBOARD)
-        self.assertIn('id="updates-directory-text"', HTML_DASHBOARD)
-        self.assertIn('id="updates-total-count"', HTML_DASHBOARD)
-        self.assertIn('id="updates-total-size"', HTML_DASHBOARD)
-        self.assertIn('id="updates-zfs-badge"', HTML_DASHBOARD)
-        self.assertIn("ZFS Keš Aktivan", HTML_DASHBOARD)
+        # Print/PDF sertifikat
+        self.assertIn("@media print", HTML_DASHBOARD)
+        self.assertIn('id="print-certificate-root"', HTML_DASHBOARD)
+        self.assertIn(".cert-page", HTML_DASHBOARD)
 
-        # Tabela paketa i pretraga
-        self.assertIn('id="updates-table-body"', HTML_DASHBOARD)
-        self.assertIn('id="updates-search"', HTML_DASHBOARD)
-        self.assertIn("filterUpdatesTable", HTML_DASHBOARD)
+    def test_04_fleet_kpis_filters_views_and_bulk_bar(self):
+        self.assertIn('id="fleet-kpis"', HTML_DASHBOARD)
+        self.assertIn('id="fleet-search-input"', HTML_DASHBOARD)
+        self.assertIn('id="fleet-filters"', HTML_DASHBOARD)
+        self.assertIn('id="fleet-select-all"', HTML_DASHBOARD)
+        self.assertIn('id="fleet-view-toggle"', HTML_DASHBOARD)
+        self.assertIn('data-view="table"', HTML_DASHBOARD)
+        self.assertIn('data-view="grid"', HTML_DASHBOARD)
+        self.assertIn('id="fleet-bulk-bar"', HTML_DASHBOARD)
+        self.assertIn('id="fleet-container"', HTML_DASHBOARD)
 
-    def test_06_modals(self):
-        # 1. Live Log Terminal modal
-        self.assertIn('id="log-modal"', HTML_DASHBOARD)
-        self.assertIn('id="terminal-content"', HTML_DASHBOARD)
-        self.assertIn("openLogModal", HTML_DASHBOARD)
+        # Bulk komanda na API sa device_ids + pravi endpoint za učitavanje flote (/api/devices, nikad goli /api/fleet)
+        self.assertIn("/api/devices", HTML_DASHBOARD)
+        self.assertIn("/api/fleet/command", HTML_DASHBOARD)
+        self.assertIn("device_ids", HTML_DASHBOARD)
+        bare_fleet_refs = re.findall(r"/api/fleet(?!/command)\b", HTML_DASHBOARD)
+        self.assertEqual(
+            bare_fleet_refs,
+            [],
+            f"Pronađene nepostojeće /api/fleet reference u HTML_DASHBOARD: {bare_fleet_refs}",
+        )
 
-        # 2. Servisni Karton modal
-        self.assertIn('id="report-modal"', HTML_DASHBOARD)
-        self.assertIn('id="report-modal-content"', HTML_DASHBOARD)
-        self.assertIn("openReportModal", HTML_DASHBOARD)
+        # Responsivna tabela preko td[data-label]
+        self.assertIn("td[data-label]", HTML_DASHBOARD)
+        self.assertIn("data-label=", HTML_DASHBOARD)
 
-        # 3. Servisna Istorija i Dnevnik modal
-        self.assertIn('id="history-modal"', HTML_DASHBOARD)
-        self.assertIn('id="history-modal-content"', HTML_DASHBOARD)
-        self.assertIn("openHistoryModal", HTML_DASHBOARD)
-        self.assertIn("renderMarkdown", HTML_DASHBOARD)
-        self.assertIn("SERVISNI_DNEVNIK.md", HTML_DASHBOARD)
+    def test_05_cockpit_drawer_tabs_mirror_logs_commands_report_history(self):
+        # Klizni drawer i 5 tabova
+        self.assertIn('id="cockpit-drawer"', HTML_DASHBOARD)
+        self.assertIn('id="cockpit-backdrop"', HTML_DASHBOARD)
+        self.assertIn('id="cockpit-tabs"', HTML_DASHBOARD)
+        self.assertIn('id="cockpit-drawer-body"', HTML_DASHBOARD)
+        self.assertIn('id="cockpit-drawer-footer"', HTML_DASHBOARD)
+        for tab in EXPECTED_COCKPIT_TABS:
+            self.assertIn(f'data-cockpit-tab="{tab}"', HTML_DASHBOARD)
 
-
-    def test_07_cockpit_screen_mirror_and_telemetry(self):
-        # 1. Cockpit Screen Mirror kontejneri i elementi (Active Live Feed i Standby Režim)
-        self.assertIn('id="cockpit-detail-pane"', HTML_DASHBOARD)
-        self.assertIn("screen-mirror-frame", HTML_DASHBOARD)
-        self.assertIn('id="screen-mirror-viewport"', HTML_DASHBOARD)
-        self.assertIn('id="screen-mirror-badge"', HTML_DASHBOARD)
-        self.assertIn('id="mirror-live-container"', HTML_DASHBOARD)
-        self.assertIn('id="cockpit-screen-img"', HTML_DASHBOARD)
-        self.assertIn('id="mirror-standby-container"', HTML_DASHBOARD)
-        self.assertIn("Povezano na uređaj. Čeka se klijentski video/skrinšot strim sa radne stanice", HTML_DASHBOARD)
-
-        # 2. 1 Hz polling mehanizam i /screen-frame.jpg ruta u JavaScript-u
+        # 1 Hz Screen Mirror + fullscreen modal
         self.assertIn("/screen-frame.jpg?t=", HTML_DASHBOARD)
-        self.assertIn("function startCockpitScreenMirror", HTML_DASHBOARD)
-        self.assertIn("function stopCockpitScreenMirror", HTML_DASHBOARD)
-        self.assertIn("function pollCockpitScreen", HTML_DASHBOARD)
-        self.assertIn("testImg.onload", HTML_DASHBOARD)
-        self.assertIn("testImg.onerror", HTML_DASHBOARD)
-        self.assertIn("🟢 1 Hz LIVE", HTML_DASHBOARD)
-        self.assertIn("Čeka se klijentski strim", HTML_DASHBOARD)
+        self.assertIn('id="screen-fullscreen-modal"', HTML_DASHBOARD)
+        self.assertIn('id="screen-fullscreen-img"', HTML_DASHBOARD)
 
-        # 3. Hardverska telemetrija i merni instrumenti (CPU/RAM/Termika/SMART NVMe)
-        self.assertIn("cockpit-gauge-cpu-pct", HTML_DASHBOARD)
-        self.assertIn("cockpit-gauge-cpu-bar", HTML_DASHBOARD)
-        self.assertIn("Termika CPU", HTML_DASHBOARD)
-        self.assertIn("cockpit-gauge-temp-val", HTML_DASHBOARD)
-        self.assertIn("-- °C", HTML_DASHBOARD)
-        self.assertIn("cockpit-gauge-ram-pct", HTML_DASHBOARD)
-        self.assertIn("cockpit-gauge-ram-val", HTML_DASHBOARD)
-        self.assertIn("cockpit-gauge-smart-cat", HTML_DASHBOARD)
-        self.assertIn("cockpit-gauge-smart-val", HTML_DASHBOARD)
-        self.assertIn("NVMe SMART Zdravlje", HTML_DASHBOARD)
-        self.assertIn("function updateCockpitMetricsInPlace", HTML_DASHBOARD)
+        # Live SSE terminal
+        self.assertIn("/api/stream/", HTML_DASHBOARD)
 
-    def test_08_screen_mirror_design_compliance(self):
-        """Verifikacija usklađenosti Screen Mirror UI komponenti sa DESIGN.md standardima."""
-        # CSS klase i struktura po DESIGN.md
-        self.assertIn(".mirror-live-container", HTML_DASHBOARD)
-        self.assertIn(".mirror-live-img-box", HTML_DASHBOARD)
-        self.assertIn(".cockpit-screen-img", HTML_DASHBOARD)
-        self.assertIn(".mirror-live-overlay-footer", HTML_DASHBOARD)
-        self.assertIn(".mirror-live-stream-label", HTML_DASHBOARD)
-        self.assertIn(".mirror-standby-container", HTML_DASHBOARD)
-        self.assertIn(".screen-mirror-viewport", HTML_DASHBOARD)
-        self.assertIn(".screen-mirror-viewport::after", HTML_DASHBOARD)
+        # Svih 11 allowlist daljinskih komandi + ACK istorija
+        for cmd in EXPECTED_REMOTE_COMMANDS:
+            self.assertIn(
+                cmd,
+                HTML_DASHBOARD,
+                f"Nedostaje daljinska komanda '{cmd}' u HTML_DASHBOARD",
+            )
+        self.assertRegex(HTML_DASHBOARD, r"/api/devices/[^\n]*?/commands")
 
-        # DESIGN.md tokeni i dark enterprise estetika
-        self.assertIn("var(--radius-md)", HTML_DASHBOARD)
-        self.assertIn("var(--radius-sm)", HTML_DASHBOARD)
-        self.assertIn("var(--border)", HTML_DASHBOARD)
-        self.assertIn("var(--font-mono)", HTML_DASHBOARD)
-        self.assertIn("var(--success)", HTML_DASHBOARD)
-        self.assertIn("var(--accent)", HTML_DASHBOARD)
-        self.assertIn("backdrop-filter: blur(", HTML_DASHBOARD)
+        # Servisni Karton + Print/PDF
+        self.assertRegex(HTML_DASHBOARD, r"/api/devices/[^\n]*?/report")
+        self.assertIn("printCertificate", HTML_DASHBOARD)
 
-        # Ključni DOM identifikatori
-        self.assertIn('id="mirror-live-container"', HTML_DASHBOARD)
-        self.assertIn('id="mirror-standby-container"', HTML_DASHBOARD)
-        self.assertIn('id="cockpit-screen-img"', HTML_DASHBOARD)
-        self.assertIn('id="screen-mirror-badge"', HTML_DASHBOARD)
-        self.assertIn('id="screen-mirror-viewport"', HTML_DASHBOARD)
+        # Istorija + AGY forma
+        self.assertRegex(HTML_DASHBOARD, r"/api/devices/[^\n]*?/history")
+        self.assertRegex(HTML_DASHBOARD, r"/api/devices/[^\n]*?/agy-session")
+        self.assertIn("SERVISNI_DNEVNIK.md", HTML_DASHBOARD)
+        self.assertIn("renderMarkdown", HTML_DASHBOARD)
 
-        # JavaScript funkcije upravljanja
-        self.assertIn("function startCockpitScreenMirror(devKey)", HTML_DASHBOARD)
-        self.assertIn("function stopCockpitScreenMirror()", HTML_DASHBOARD)
-        self.assertIn("function pollCockpitScreen()", HTML_DASHBOARD)
-        self.assertIn("testImg.onload", HTML_DASHBOARD)
-        self.assertIn("testImg.onerror", HTML_DASHBOARD)
+    def test_06_records_archive_section(self):
+        self.assertIn('id="records-search-input"', HTML_DASHBOARD)
+        self.assertIn('id="records-filters"', HTML_DASHBOARD)
+        self.assertIn('id="records-refresh-btn"', HTML_DASHBOARD)
+        self.assertIn('id="records-container"', HTML_DASHBOARD)
+        self.assertIn("/api/reports", HTML_DASHBOARD)
 
-    def test_09_remote_commands_and_quick_actions(self):
-        """Verifikacija Quick Action kontrola za daljinsko upravljanje (Remote BIOS Reboot UI)."""
-        # 1. Quick Action dugmad u Cockpit radnoj traci
-        self.assertIn("Restart u UEFI/BIOS", HTML_DASHBOARD)
-        self.assertIn("<span>⚡</span> Restart u UEFI/BIOS", HTML_DASHBOARD)
-        self.assertIn("Mrežni But (PXE)", HTML_DASHBOARD)
-        self.assertIn("<span>🔄</span> Mrežni But (PXE)", HTML_DASHBOARD)
-        self.assertIn("btn-cockpit btn-warning", HTML_DASHBOARD)
-        self.assertIn("btn-cockpit btn-secondary", HTML_DASHBOARD)
+    def test_07_drivers_pool_model_dna_and_predictive(self):
+        self.assertIn('id="drivers-subtabs"', HTML_DASHBOARD)
+        self.assertIn('data-driver-tab="pool"', HTML_DASHBOARD)
+        self.assertIn('data-driver-tab="profiles"', HTML_DASHBOARD)
+        self.assertIn('data-driver-tab="predictive"', HTML_DASHBOARD)
 
-        # 2. Akcije komandi
-        self.assertIn("'reboot_uefi'", HTML_DASHBOARD)
-        self.assertIn("'reboot_pxe'", HTML_DASHBOARD)
+        # Svih 5 OEM vendora
+        for vendor in EXPECTED_OEM_VENDORS:
+            self.assertIn(vendor, HTML_DASHBOARD, f"Nedostaje OEM vendor: {vendor}")
 
-        # 3. Potvrdni modal i Toast kontejner
+        # Driver pool + Model DNA + Predictive API rute
+        for route in (
+            "/api/drivers/pool/stats",
+            "/api/drivers/pool/manifests",
+            "/api/drivers/pool/sync-catalogs",
+            "/api/drivers/pool/ingest-oem",
+            "/api/drivers/pool/migrate",
+            "/api/drivers/pool/prune",
+            "/api/model-profiles",
+            "/api/model-profile/keyboard",
+            "/api/model-profile/usb",
+            "/api/predictive/status",
+            "/api/predictive/prewarm",
+        ):
+            self.assertIn(route, HTML_DASHBOARD, f"Nedostaje ruta: {route}")
+
+    def test_08_windows_updates_section(self):
+        self.assertIn('id="updates-kpis"', HTML_DASHBOARD)
+        self.assertIn('id="updates-controls"', HTML_DASHBOARD)
+        self.assertIn('id="updates-search-input"', HTML_DASHBOARD)
+        self.assertIn('id="updates-container"', HTML_DASHBOARD)
+        for route in (
+            "/api/updates/status",
+            "/api/updates/cache-kb",
+            "/api/updates/upload",
+            "/api/updates/prune",
+            "/api/updates/download",
+        ):
+            self.assertIn(route, HTML_DASHBOARD, f"Nedostaje ruta: {route}")
+
+    def test_09_wis_media_and_protected_disk_badge(self):
+        self.assertIn('id="wis-iso-card"', HTML_DASHBOARD)
+        self.assertIn('id="wis-payload-card"', HTML_DASHBOARD)
+        self.assertIn('id="wis-usb-builder-card"', HTML_DASHBOARD)
+        for route in (
+            "/api/wis/iso/info",
+            "/api/wis/iso/download",
+            "/api/payload/version",
+            "/api/wis/usb/list",
+            "/api/wis/usb/burn",
+            "/api/wis/usb/progress",
+        ):
+            self.assertIn(route, HTML_DASHBOARD, f"Nedostaje ruta: {route}")
+        self.assertIn("ZASTICENO", HTML_DASHBOARD)
+
+    def test_10_analytics_vitals_and_modals(self):
+        self.assertIn('id="analytics-benchmark-section"', HTML_DASHBOARD)
+        self.assertIn('id="analytics-vitals-section"', HTML_DASHBOARD)
+        self.assertIn("/api/benchmark/summary", HTML_DASHBOARD)
+        self.assertIn("<svg", HTML_DASHBOARD)
+        self.assertIn("server_vitals", HTML_DASHBOARD)
+
+        # Admin token modal, potvrda komande i toast
+        self.assertIn('id="admin-token-modal"', HTML_DASHBOARD)
+        self.assertIn('id="admin-token-input"', HTML_DASHBOARD)
         self.assertIn('id="command-confirm-modal"', HTML_DASHBOARD)
         self.assertIn('id="command-confirm-message"', HTML_DASHBOARD)
         self.assertIn('id="btn-confirm-command-action"', HTML_DASHBOARD)
-        self.assertIn("Potvrda Daljinske Komande", HTML_DASHBOARD)
-        self.assertIn("Da li ste sigurni da želite da pošaljete komandu", HTML_DASHBOARD)
         self.assertIn('id="toast-container"', HTML_DASHBOARD)
 
-        # 4. JavaScript funkcije i API endpoint pozivi
-        self.assertIn("function sendDeviceCommand(devKey, action, actionLabel)", HTML_DASHBOARD)
-        self.assertIn("function closeCommandConfirmModal()", HTML_DASHBOARD)
-        self.assertIn("function executeConfirmedCommand()", HTML_DASHBOARD)
-        self.assertIn("function showToast(message, type", HTML_DASHBOARD)
-        self.assertIn("/api/devices/' + encodeURIComponent(devKey) + '/command", HTML_DASHBOARD)
-        self.assertIn("JSON.stringify({ action: action, params: {} })", HTML_DASHBOARD)
-        self.assertIn("Biće izvršena pri sledećem heartbeat-u.", HTML_DASHBOARD)
+        # Low-disk warning baner
+        self.assertIn('id="low-disk-warning-banner"', HTML_DASHBOARD)
 
-        # 5. CSS stilovi (DESIGN.md tamna tema i tokeni)
-        self.assertIn(".btn-warning", HTML_DASHBOARD)
-        self.assertIn(".btn-secondary", HTML_DASHBOARD)
-        self.assertIn(".toast-container", HTML_DASHBOARD)
-        self.assertIn(".toast", HTML_DASHBOARD)
-        self.assertIn(".toast-success", HTML_DASHBOARD)
-        self.assertIn(".toast-error", HTML_DASHBOARD)
-        self.assertIn("var(--warning)", HTML_DASHBOARD)
-        self.assertIn("var(--warning-glow)", HTML_DASHBOARD)
+    def test_11_status_contract_markers_preserved(self):
+        self.assertIn("// WIS_STATUS_CONTRACT_START", HTML_DASHBOARD)
+        self.assertIn("// WIS_STATUS_CONTRACT_END", HTML_DASHBOARD)
+        start_idx = HTML_DASHBOARD.index("// WIS_STATUS_CONTRACT_START")
+        end_idx = HTML_DASHBOARD.index("// WIS_STATUS_CONTRACT_END")
+        self.assertLess(start_idx, end_idx)
 
-    def test_10_driver_pool_and_oem_catalogs_panel(self):
-        """Verifikacija Web Cockpit kartice za Jedinstveni Driver Pool i OEM Kataloge (v3.5.0)."""
-        self.assertEqual(HTML_DASHBOARD.count('id="driver-pool-panel"'), 1)
-        self.assertIn('id="dp-unique-packages"', HTML_DASHBOARD)
-        self.assertIn('id="dp-models-count"', HTML_DASHBOARD)
-        self.assertIn('id="dp-dedup-saved"', HTML_DASHBOARD)
-        self.assertIn('id="dp-catalogs-status"', HTML_DASHBOARD)
-        self.assertIn('id="dp-manifests-body"', HTML_DASHBOARD)
-        self.assertIn("/api/drivers/pool/stats", HTML_DASHBOARD)
-        self.assertIn("/api/drivers/pool/manifests", HTML_DASHBOARD)
-        self.assertIn("function loadDriverPoolStats()", HTML_DASHBOARD)
-        self.assertIn("function syncOemCatalogs()", HTML_DASHBOARD)
-        self.assertIn("function ingestOemPackToPool()", HTML_DASHBOARD)
-        self.assertIn("function migrateLegacyToPool()", HTML_DASHBOARD)
-        self.assertIn("function pruneDriverPool()", HTML_DASHBOARD)
-        self.assertIn("adminFetch('/api/drivers/pool/sync-catalogs'", HTML_DASHBOARD)
-        self.assertIn("adminFetch('/api/drivers/pool/ingest-oem'", HTML_DASHBOARD)
-        self.assertIn("adminFetch('/api/drivers/pool/migrate'", HTML_DASHBOARD)
-        self.assertIn("adminFetch('/api/drivers/pool/prune'", HTML_DASHBOARD)
+    def test_12_merged_inline_js_passes_node_syntax_check(self):
+        if shutil.which("node") is None:
+            self.skipTest("node nije instaliran u okruženju")
+
+        scripts = re.findall(r"<script[^>]*>([\s\S]*?)</script>", HTML_DASHBOARD)
+        self.assertGreaterEqual(len(scripts), 1, "Očekivan bar jedan inline <script> blok")
+
+        for idx, script_src in enumerate(scripts):
+            fd, tmp_path = tempfile.mkstemp(suffix=".js", prefix=f"wis_dash_s{idx}_")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(script_src)
+                res = subprocess.run(
+                    ["node", "--check", tmp_path],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                self.assertEqual(
+                    res.returncode,
+                    0,
+                    f"node --check pao za <script>[{idx}]:\n{res.stderr}",
+                )
+            finally:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
+
+    def test_13_qr_and_public_url_integration(self):
+        self.assertIn("renderQrSvg", HTML_DASHBOARD)
+        self.assertIn("getDeviceQrUrl", HTML_DASHBOARD)
+        self.assertIn("public_url", HTML_DASHBOARD)
+        self.assertIn("QR pristup sa mobilnog", HTML_DASHBOARD)
+        self.assertIn("data-deeplink-open", HTML_DASHBOARD)
+        self.assertIn("syncResolvedKey", HTML_DASHBOARD)
+
+    def test_14_label_specs_and_peripherals_in_overview(self):
+        self.assertLess(
+            HTML_DASHBOARD.index('id="cockpit-drawer-body"'),
+            HTML_DASHBOARD.index('id="cockpit-drawer-footer"'),
+            "cockpit-drawer-footer mora biti ispod cockpit-drawer-body",
+        )
+        self.assertIn("function updateStatusFooter(", HTML_DASHBOARD)
+        self.assertIn("ck-device-status-card", HTML_DASHBOARD)
+        self.assertIn("ck-label-specs-card", HTML_DASHBOARD)
+        self.assertIn("function renderMonitor(", HTML_DASHBOARD)
+        ov_start = HTML_DASHBOARD.index("function renderOverview(")
+        mon_start = HTML_DASHBOARD.index("function renderMonitor(")
+        ov_body = HTML_DASHBOARD[ov_start:mon_start]
+        mon_body = HTML_DASHBOARD[mon_start:HTML_DASHBOARD.index("function pollMirrorFrame(")]
+        self.assertIn("ck-label-specs-card", ov_body, "ck-label-specs-card mora biti u renderOverview")
+        self.assertIn("ck-summary-checks-card", HTML_DASHBOARD)
+        self.assertIn("ck-btn-open-tests", HTML_DASHBOARD)
+        self.assertIn("ck-btn-open-apps", HTML_DASHBOARD)
+        self.assertIn("function renderOverviewDetail(", HTML_DASHBOARD)
+        self.assertNotIn("gauge-grid", ov_body, "gauge-grid ne sme više biti u renderOverview")
+        self.assertIn("gauge-grid", mon_body, "gauge-grid mora biti u renderMonitor")
+        self.assertIn("Specifikacije &amp; Periferije", HTML_DASHBOARD)
+        self.assertIn("label-spec-grid", HTML_DASHBOARD)
+        for p in ("IR kamera", "Otisak prsta", "Svetleća tastatura", "SmartCard", "4G LTE", "Touchscreen", "eSIM", "NFC"):
+            self.assertIn(p, HTML_DASHBOARD)
 
 
 if __name__ == "__main__":
     unittest.main()
-

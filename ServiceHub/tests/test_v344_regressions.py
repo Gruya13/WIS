@@ -142,7 +142,7 @@ class TestV344Regressions(unittest.TestCase):
         dashboard_html = _load_dashboard_html()
         self.assertIn('id="low-disk-warning-banner"', dashboard_html)
         self.assertIn("LOW_DISK_WARNING", dashboard_html)
-        self.assertIn("checkLowDiskStatusAlert", dashboard_html)
+        self.assertIn("updateLowDiskBanner", dashboard_html)
 
         # 5. Čišćenje bajatih .tmp fajlova (> 1h) i zaštita od brisanja preko symlinkova
         now = time.time()

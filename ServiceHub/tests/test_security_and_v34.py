@@ -240,7 +240,7 @@ class TestSecurityAndV34(unittest.TestCase):
         with urllib.request.urlopen(req_evil, timeout=5) as resp2:
             self.assertIsNone(resp2.headers.get("Access-Control-Allow-Origin"))
 
-        static_js = os.path.join(os.path.dirname(os.path.dirname(__file__)), "servishub", "web", "static", "dashboard.js")
+        static_js = os.path.join(os.path.dirname(os.path.dirname(__file__)), "servishub", "web", "static", "js", "core.js")
         with open(static_js, "r", encoding="utf-8") as f:
             js_src = f.read()
         self.assertIn("adminFetch", js_src)

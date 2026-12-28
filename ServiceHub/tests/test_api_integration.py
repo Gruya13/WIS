@@ -90,32 +90,35 @@ class TestApiIntegration(unittest.TestCase):
             self.assertIn("<!DOCTYPE html>", html_text)
             self.assertIn("<title>WIS Service | ServisHub Centralni Sistem</title>", html_text)
             self.assertIn("ServisHub v" + VERSION, html_text)
-            # Navigacija i tabovi
-            self.assertIn('id="tab-btn-fleet"', html_text)
-            self.assertIn('id="tab-btn-wis"', html_text)
-            self.assertIn('id="tab-btn-updates"', html_text)
-            self.assertIn('id="tab-fleet"', html_text)
-            self.assertIn('id="tab-wis"', html_text)
-            self.assertIn('id="tab-updates"', html_text)
-            # Fleet statistika i grid
-            self.assertIn('id="fleet-grid"', html_text)
-            self.assertIn('id="stat-total"', html_text)
-            self.assertIn('id="stat-active"', html_text)
-            self.assertIn('id="stat-done"', html_text)
-            # WIS Centar
-            self.assertIn('id="wis-iso-filename"', html_text)
-            self.assertIn('id="wis-usb-select"', html_text)
-            self.assertIn('id="wis-confirm-wipe"', html_text)
-            self.assertIn('id="btn-burn-usb"', html_text)
-            self.assertIn('id="wis-burn-progress-box"', html_text)
+            # Navigacija i 6 glavnih sekcija
+            self.assertIn('id="nav-fleet"', html_text)
+            self.assertIn('id="nav-records"', html_text)
+            self.assertIn('id="nav-drivers"', html_text)
+            self.assertIn('id="nav-updates"', html_text)
+            self.assertIn('id="nav-wis"', html_text)
+            self.assertIn('id="nav-analytics"', html_text)
+            self.assertIn('id="sec-fleet"', html_text)
+            self.assertIn('id="sec-records"', html_text)
+            self.assertIn('id="sec-drivers"', html_text)
+            self.assertIn('id="sec-updates"', html_text)
+            self.assertIn('id="sec-wis"', html_text)
+            self.assertIn('id="sec-analytics"', html_text)
+            # Fleet KPI i kontejner
+            self.assertIn('id="fleet-container"', html_text)
+            self.assertIn('id="fleet-kpis"', html_text)
+            # WIS Mediji
+            self.assertIn('id="wis-iso-card"', html_text)
+            self.assertIn('id="wis-payload-card"', html_text)
+            self.assertIn('id="wis-usb-builder-card"', html_text)
             # Windows 11 Zakrpe
-            self.assertIn('id="updates-status-text"', html_text)
-            self.assertIn('id="updates-table-body"', html_text)
-            self.assertIn('id="updates-search"', html_text)
-            # Modali
-            self.assertIn('id="log-modal"', html_text)
-            self.assertIn('id="report-modal"', html_text)
-            self.assertIn('id="history-modal"', html_text)
+            self.assertIn('id="updates-kpis"', html_text)
+            self.assertIn('id="updates-container"', html_text)
+            self.assertIn('id="updates-search-input"', html_text)
+            # Cockpit Drawer i globalni modali
+            self.assertIn('id="cockpit-drawer"', html_text)
+            self.assertIn('id="admin-token-modal"', html_text)
+            self.assertIn('id="command-confirm-modal"', html_text)
+            self.assertIn('id="screen-fullscreen-modal"', html_text)
 
     def test_02_heartbeat_and_devices(self):
         hb = {

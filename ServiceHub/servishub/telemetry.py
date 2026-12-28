@@ -2961,12 +2961,27 @@ class FleetStore:
         filter_status=None,
         filter_phase=None,
         version_lt: str = None,
+        device_ids: list = None,
     ) -> dict:
         """
         IMP-102: Broadcast komande na sve uređaje flote koji zadovoljavaju opcione filtere
-        (filter_status, filter_phase, version_lt). Validira akciju strogo protiv allowliste.
+        (device_ids, filter_status, filter_phase, version_lt). Validira akciju strogo protiv allowliste.
         """
         clean_action, clean_params = validate_remote_command(action, params=params)
+
+        # Validacija device_ids (opciona lista ID-jeva uređaja za bulk akcije)
+        target_id_set = None
+        if device_ids is not None:
+            if not isinstance(device_ids, list):
+                raise ValueError("Parametar 'device_ids' mora biti lista stringova.")
+            if len(device_ids) > 0:
+                target_id_set = set()
+                for raw_id in device_ids:
+                    if not isinstance(raw_id, str) or not raw_id.strip():
+                        raise ValueError("Svaki element u 'device_ids' mora biti neprazan string.")
+                    clean_id = raw_id.strip()
+                    target_id_set.add(clean_id.lower())
+                    target_id_set.add(sanitize_id(clean_id).lower())
 
         # Validacija filter_status
         status_tokens = None
@@ -3013,6 +3028,26 @@ class FleetStore:
         for dev_key, dev in devices_snapshot.items():
             if not isinstance(dev, dict):
                 continue
+
+            # 0. device_ids
+            if target_id_set is not None:
+                cand_values = (
+                    dev_key,
+                    dev.get("device_id"),
+                    dev.get("computer_name"),
+                    dev.get("serial_number"),
+                    dev.get("serial"),
+                )
+                id_ok = False
+                for cv in cand_values:
+                    if not cv:
+                        continue
+                    cv_s = str(cv).strip()
+                    if cv_s.lower() in target_id_set or sanitize_id(cv_s).lower() in target_id_set:
+                        id_ok = True
+                        break
+                if not id_ok:
+                    continue
 
             # 1. filter_status
             if status_tokens is not None:

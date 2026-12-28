@@ -9,17 +9,27 @@ import re
 import sys
 import time
 import hmac
+import html as _html
+import hashlib
 import json
 import uuid
 import shutil
 import tarfile
 import threading
 from datetime import datetime
+from http.cookies import SimpleCookie
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse, parse_qs, unquote, quote
 from http.server import BaseHTTPRequestHandler
 
 from servishub.config import active_config
+from servishub.auth import (
+    ALL_PERMISSION_LIST,
+    UserStore,
+    get_available_permissions_payload,
+    sign_user_session,
+    user_has_permission,
+)
 from servishub.telemetry import (
     FLEET_STORE,
     REPORT_SESSION_LOCK,
@@ -40,6 +50,7 @@ from servishub.reports import (
     generate_markdown_report,
     save_device_report,
     get_device_history,
+    list_archived_reports,
     save_agy_session,
     register_new_device,
     save_device_checkpoint,
@@ -64,6 +75,211 @@ from servishub.drivers.oem import get_oem_provider
 
 MAX_JSON_BODY_BYTES = 16 * 1024 * 1024  # 16 MiB limit za JSON POST tela (SEC-WIS-004)
 MAX_PACKAGE_UPLOAD_BYTES = 6 * 1024 * 1024 * 1024  # 6 GiB limit za upload zakrpi i .tar paketa
+
+_STATIC_ASSET_RE = re.compile(r"^/static/(?:(css)/([A-Za-z0-9_.-]+\.css)|(js)/([A-Za-z0-9_.-]+\.js))$")
+_STORAGE_SIZE_CACHE_LOCK = threading.Lock()
+_STORAGE_SIZE_CACHE: dict[str, tuple[float, int]] = {}
+_STORAGE_SIZE_CACHE_TTL_SEC = 10.0
+
+_PUBLIC_SESSION_COOKIE_NAME = "wishub_session"
+_PUBLIC_SESSION_TTL_SEC = 30 * 86400
+_PUBLIC_LOGIN_MAX_FAILS = 10
+_PUBLIC_LOGIN_WINDOW_SEC = 900
+_PUBLIC_LOGIN_LOCK = threading.Lock()
+_PUBLIC_LOGIN_FAILS: dict[str, list[float]] = {}
+
+
+def _sanitize_next_url(raw_next: str) -> str:
+    """Dozvoljava isključivo relativnu putanju koja počinje jednim '/' (open-redirect zaštita)."""
+    val = str(raw_next or "").strip()
+    if not val or not val.startswith("/") or val.startswith("//") or "\\" in val:
+        return "/"
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in val):
+        return "/"
+    return val
+
+
+def _public_session_key(admin_token: str) -> bytes:
+    return hmac.new(admin_token.encode("utf-8"), b"wishub-public-session-v1", hashlib.sha256).digest()
+
+
+def _sign_public_session(admin_token: str, exp_ts: int) -> str:
+    payload_bytes = str(int(exp_ts)).encode("ascii")
+    sig = hmac.new(_public_session_key(admin_token), payload_bytes, hashlib.sha256).hexdigest()
+    return f"{int(exp_ts)}.{sig}"
+
+
+def _verify_public_session(token_val: str, admin_token: str) -> bool:
+    if not token_val or not admin_token or "." not in token_val:
+        return False
+    exp_str, sig = token_val.split(".", 1)
+    if not exp_str.isdigit() or not sig:
+        return False
+    try:
+        exp_ts = int(exp_str)
+    except ValueError:
+        return False
+    if exp_ts <= int(time.time()):
+        return False
+    expected_sig = hmac.new(_public_session_key(admin_token), exp_str.encode("ascii"), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig, expected_sig)
+
+
+def _render_public_login_html(next_url: str = "/", error_msg: str = "") -> str:
+    safe_next = _html.escape(_sanitize_next_url(next_url), quote=True)
+    err_html = ""
+    if error_msg:
+        err_html = (
+            '<div class="login-err" role="alert">'
+            f"{_html.escape(error_msg)}"
+            "</div>"
+        )
+    return f"""<!DOCTYPE html>
+<html lang="sr" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Prijava | WIS ServisHub</title>
+<style>
+  :root {{
+    color-scheme: dark;
+    --bg: #0A0D12; --surface: #11161F; --elev: #171E2B;
+    --border: #232C3D; --text: #F1F5F9; --muted: #94A3B8;
+    --accent: #38BDF8; --accent-hover: #0EA5E9; --danger: #EF4444;
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    padding: 20px; background: var(--bg); color: var(--text);
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }}
+  .card {{
+    width: 100%; max-width: 400px; background: var(--surface);
+    border: 1px solid var(--border); border-radius: 14px; padding: 28px 24px;
+    box-shadow: 0 20px 50px rgba(0,0,0,0.45);
+  }}
+  .brand {{ display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }}
+  .icon-box {{
+    width: 42px; height: 42px; border-radius: 10px; display: grid; place-items: center;
+    background: rgba(56,189,248,0.12); color: var(--accent); border: 1px solid rgba(56,189,248,0.3);
+    flex-shrink: 0;
+  }}
+  h1 {{ font-size: 1.15rem; margin: 0 0 2px; font-weight: 600; }}
+  .sub {{ font-size: 0.82rem; color: var(--muted); margin: 0; }}
+  .desc {{ font-size: 0.88rem; color: var(--muted); line-height: 1.5; margin: 0 0 18px; }}
+  .login-err {{
+    margin-bottom: 14px; padding: 10px 12px; border-radius: 8px;
+    background: rgba(239,68,68,0.12); border: 1px solid rgba(239,68,68,0.4);
+    color: #FCA5A5; font-size: 0.86rem;
+  }}
+  label {{ display: block; font-size: 0.82rem; color: var(--muted); margin-bottom: 6px; font-weight: 500; }}
+  input[type="text"],
+  input[type="password"] {{
+    width: 100%; min-height: 44px; padding: 10px 12px; border-radius: 8px;
+    background: var(--elev); border: 1px solid var(--border); color: var(--text);
+    font-size: 0.95rem; outline: none; margin-bottom: 14px;
+  }}
+  input[type="text"]:focus,
+  input[type="password"]:focus {{ border-color: var(--accent); box-shadow: 0 0 0 3px rgba(56,189,248,0.18); }}
+  button {{
+    width: 100%; min-height: 44px; border: 0; border-radius: 8px;
+    background: var(--accent); color: #06131E; font-weight: 600; font-size: 0.95rem;
+    cursor: pointer; transition: background 0.15s;
+  }}
+  button:hover {{ background: var(--accent-hover); }}
+  .alt-token {{
+    margin-top: 16px; border-top: 1px solid var(--border); padding-top: 12px;
+  }}
+  .alt-token summary {{
+    font-size: 0.8rem; color: var(--muted); cursor: pointer; user-select: none;
+  }}
+  .alt-token[open] summary {{ margin-bottom: 10px; color: var(--text); }}
+  .btn-sec {{
+    background: var(--elev); color: var(--text); border: 1px solid var(--border);
+  }}
+  .btn-sec:hover {{ background: #222B3B; }}
+  .foot {{ margin-top: 16px; font-size: 0.76rem; color: var(--muted); text-align: center; }}
+</style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand">
+      <div class="icon-box" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+          <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+        </svg>
+      </div>
+      <div>
+        <h1>WIS ServisHub</h1>
+        <p class="sub">Zaštićen serviserski pristup</p>
+      </div>
+    </div>
+    <p class="desc">Prijavite se korisničkim imenom i lozinkom za pristup floti i servisnim kartonima. Sesija ostaje aktivna 30 dana na ovom uređaju.</p>
+    {err_html}
+    <form method="POST" action="/auth/login">
+      <input type="hidden" name="next" value="{safe_next}">
+      <label for="username">Korisničko ime</label>
+      <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" required autofocus placeholder="npr. admin">
+      <label for="password">Lozinka</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required placeholder="Unesite lozinku">
+      <button type="submit">Prijavi se</button>
+    </form>
+    <details class="alt-token">
+      <summary>Prijava serviserskim tokenom</summary>
+      <form method="POST" action="/auth/login">
+        <input type="hidden" name="next" value="{safe_next}">
+        <label for="token">Serviserski token</label>
+        <input id="token" name="token" type="password" autocomplete="off" required placeholder="Unesite pristupni token">
+        <button type="submit" class="btn-sec">Prijavi se tokenom</button>
+      </form>
+    </details>
+    <div class="foot">IG-Systems &middot; ServisHub v{_html.escape(VERSION)}</div>
+  </main>
+</body>
+</html>"""
+
+
+def _safe_dir_size_bytes(path: str, max_files: int = 20000) -> int:
+    """Brzo računa veličinu direktorijuma u bajtovima bez praćenja symlinkova i sa kratkim kešom."""
+    if not path or not isinstance(path, str):
+        return 0
+    now = time.monotonic()
+    norm_p = os.path.abspath(path)
+    with _STORAGE_SIZE_CACHE_LOCK:
+        cached = _STORAGE_SIZE_CACHE.get(norm_p)
+        if cached is not None and (now - cached[0]) < _STORAGE_SIZE_CACHE_TTL_SEC:
+            return cached[1]
+    if not os.path.isdir(norm_p) or os.path.islink(norm_p):
+        return 0
+    total = 0
+    seen = 0
+    stack = [norm_p]
+    try:
+        while stack and seen < max_files:
+            cur = stack.pop()
+            try:
+                with os.scandir(cur) as it:
+                    for entry in it:
+                        try:
+                            if entry.is_symlink():
+                                continue
+                            if entry.is_file(follow_symlinks=False):
+                                total += int(entry.stat(follow_symlinks=False).st_size)
+                                seen += 1
+                                if seen >= max_files:
+                                    break
+                            elif entry.is_dir(follow_symlinks=False):
+                                stack.append(entry.path)
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+    except Exception:
+        return 0
+    with _STORAGE_SIZE_CACHE_LOCK:
+        _STORAGE_SIZE_CACHE[norm_p] = (now, total)
+    return total
 
 # Thread-safe globalno stanje za praćenje WIS USB kreiranja
 WIS_BURN_LOCK = threading.Lock()
@@ -286,6 +502,22 @@ class ServisHubHandler(BaseHTTPRequestHandler):
     _driver_dl_jobs = {}  # (cache_scope, token) -> aktivan ili sveže završen pozadinski download drajvera
     _driver_pool_lock = threading.Lock()
     _driver_pool_instances = {}
+    _user_store_lock = threading.Lock()
+    _user_store_instances = {}
+    user_store = None
+
+    def _get_user_store(self) -> UserStore:
+        if self.user_store is not None:
+            return self.user_store
+        storage_dir = getattr(self.config, "storage_dir", None) if self.config else None
+        base_dir = storage_dir or active_config.storage_dir
+        fp = os.path.abspath(os.path.join(base_dir, "users.json"))
+        with ServisHubHandler._user_store_lock:
+            mgr = ServisHubHandler._user_store_instances.get(fp)
+            if mgr is None:
+                mgr = UserStore(fp)
+                ServisHubHandler._user_store_instances[fp] = mgr
+            return mgr
 
     def _get_predictive_mgr(self):
         if self.predictive_cache_mgr is not None:
@@ -346,10 +578,18 @@ class ServisHubHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", req_origin)
             self.send_header("Vary", "Origin")
 
-    def _require_admin_token_if_configured(self) -> bool:
-        expected = getattr(self.config, "admin_token", None) if self.config else None
-        if not expected:
-            expected = os.environ.get("SERVIS_HUB_ADMIN_TOKEN", "").strip()
+    def _require_admin_token_if_configured(self, required_perm: str = None) -> bool:
+        expected = self._get_effective_admin_token()
+        if self._has_valid_admin_header(expected):
+            return True
+        user = self._resolve_authenticated_user()
+        if user is not None:
+            if user.get("is_superadmin"):
+                return True
+            if required_perm and user_has_permission(user, required_perm):
+                return True
+            self._send_json({"error": "Nemate administratorsko pravo za ovu akciju."}, 403)
+            return False
         if not expected:
             if self._is_unauthenticated_lan_allowed():
                 return True
@@ -357,23 +597,229 @@ class ServisHubHandler(BaseHTTPRequestHandler):
                 "error": "Administrativna ruta je onemogućena (fail-closed): postavite SERVIS_HUB_ADMIN_TOKEN ili eksplicitno SERVIS_HUB_ALLOW_UNAUTHENTICATED_LAN=1."
             }, 503)
             return False
-        provided_candidates = []
-        admin_hdr = (self.headers.get("X-ServisHub-Admin-Token") or "").strip()
-        if admin_hdr:
-            provided_candidates.append(admin_hdr)
-        hub_hdr = (self.headers.get("X-ServisHub-Token") or "").strip()
-        if hub_hdr:
-            provided_candidates.append(hub_hdr)
-        auth_header = (self.headers.get("Authorization") or "").strip()
-        if auth_header.lower().startswith("bearer "):
-            provided_candidates.append(auth_header[7:].strip())
-        for provided in provided_candidates:
-            if provided and hmac.compare_digest(provided, expected):
-                return True
         self._send_json({"error": "Neautorizovan pristup. Potreban je validan admin token."}, 401)
         return False
 
     _require_admin_token = _require_admin_token_if_configured
+
+    def _get_effective_admin_token(self) -> str:
+        expected = getattr(self.config, "admin_token", None) if self.config else None
+        if not expected:
+            expected = os.environ.get("SERVIS_HUB_ADMIN_TOKEN", "").strip()
+        return str(expected or "").strip()
+
+    def _get_effective_public_url(self) -> str:
+        val = getattr(self.config, "public_url", "") if self.config else ""
+        return str(val or "").strip().rstrip("/")
+
+    def _is_public_proxy_request(self) -> bool:
+        pub_url = self._get_effective_public_url()
+        if not pub_url or not getattr(self, "headers", None):
+            return False
+        if (self.headers.get("CF-Connecting-IP") or "").strip():
+            return True
+        if (self.headers.get("CF-Ray") or "").strip():
+            return True
+        pub_host = getattr(self.config, "public_host", "") if self.config else ""
+        if not pub_host:
+            pub_host = (urlparse(pub_url).hostname or "").lower()
+        req_host_raw = (self.headers.get("Host") or "").strip().lower()
+        req_host = req_host_raw.split(":", 1)[0].strip() if req_host_raw else ""
+        return bool(pub_host and req_host == pub_host)
+
+    def _get_client_rate_key(self) -> str:
+        cf_ip = (self.headers.get("CF-Connecting-IP") or "").strip() if getattr(self, "headers", None) else ""
+        if cf_ip:
+            return cf_ip
+        return str(self.client_address[0]) if getattr(self, "client_address", None) else "unknown"
+
+    def _is_login_rate_limited(self, ip_key: str) -> bool:
+        now = time.monotonic()
+        with _PUBLIC_LOGIN_LOCK:
+            recent = [t for t in _PUBLIC_LOGIN_FAILS.get(ip_key, []) if (now - t) < _PUBLIC_LOGIN_WINDOW_SEC]
+            if recent:
+                _PUBLIC_LOGIN_FAILS[ip_key] = recent
+            else:
+                _PUBLIC_LOGIN_FAILS.pop(ip_key, None)
+            return len(recent) >= _PUBLIC_LOGIN_MAX_FAILS
+
+    def _record_login_failure(self, ip_key: str) -> None:
+        now = time.monotonic()
+        with _PUBLIC_LOGIN_LOCK:
+            recent = [t for t in _PUBLIC_LOGIN_FAILS.get(ip_key, []) if (now - t) < _PUBLIC_LOGIN_WINDOW_SEC]
+            recent.append(now)
+            _PUBLIC_LOGIN_FAILS[ip_key] = recent
+
+    def _clear_login_failures(self, ip_key: str) -> None:
+        with _PUBLIC_LOGIN_LOCK:
+            _PUBLIC_LOGIN_FAILS.pop(ip_key, None)
+
+    def _has_valid_admin_header(self, admin_expected: str) -> bool:
+        if not admin_expected or not getattr(self, "headers", None):
+            return False
+        candidates = []
+        for hdr in ("X-ServisHub-Admin-Token", "X-ServisHub-Token"):
+            hv = (self.headers.get(hdr) or "").strip()
+            if hv:
+                candidates.append(hv)
+        auth_hdr = (self.headers.get("Authorization") or "").strip()
+        if auth_hdr.lower().startswith("bearer "):
+            candidates.append(auth_hdr[7:].strip())
+        return any(cand and hmac.compare_digest(cand, admin_expected) for cand in candidates)
+
+    def _resolve_authenticated_user(self):
+        if not getattr(self, "headers", None):
+            return None
+        raw_cookie = self.headers.get("Cookie") or ""
+        if not raw_cookie:
+            return None
+        try:
+            jar = SimpleCookie()
+            jar.load(raw_cookie)
+        except Exception:
+            return None
+        morsel = jar.get(_PUBLIC_SESSION_COOKIE_NAME)
+        if not morsel or not morsel.value:
+            return None
+        val = str(morsel.value).strip()
+        admin_expected = self._get_effective_admin_token()
+        if val.startswith("v2."):
+            try:
+                ustore = self._get_user_store()
+                secret = ustore.get_signing_secret(fallback_admin_token=admin_expected)
+                return ustore.resolve_session(val, secret)
+            except Exception:
+                return None
+        if admin_expected and _verify_public_session(val, admin_expected):
+            return {
+                "username": "admin_token",
+                "display_name": "Admin Token",
+                "permissions": list(ALL_PERMISSION_LIST),
+                "is_superadmin": True,
+                "disabled": False,
+                "auth_mode": "token_cookie",
+            }
+        return None
+
+    def _has_valid_public_session(self, admin_expected: str) -> bool:
+        return self._resolve_authenticated_user() is not None
+
+    def _required_permissions_for_request(self, method: str, norm_path: str):
+        p = str(norm_path or "/").rstrip("/") or "/"
+        m = str(method or "GET").upper()
+        if p in ("/", "/index.html", "/api/auth/me", "/api/status", "/api/health"):
+            return None
+        if p.startswith(("/device/", "/karton/", "/static/", "/auth/")):
+            return None
+        if p == "/api/users" or p.startswith("/api/users/"):
+            return ["users"]
+        if m == "POST":
+            if p == "/api/fleet/command":
+                return ["commands"]
+            if p.startswith("/api/devices/") and (
+                p.endswith("/command") or p.endswith("/agy-session")
+            ):
+                return ["commands"]
+        if p == "/api/reports":
+            return ["records"]
+        if p.startswith("/api/devices/by-serial/"):
+            return ["fleet", "records"]
+        if p.startswith("/api/devices/") and (p.endswith("/report") or p.endswith("/history")):
+            return ["fleet", "records"]
+        if p == "/api/devices" or p.startswith("/api/devices/") or p.startswith("/api/stream/"):
+            return ["fleet"]
+        if p.startswith(("/api/drivers/", "/api/model-profile", "/api/predictive/")):
+            return ["drivers"]
+        if p.startswith("/api/updates/"):
+            return ["updates"]
+        if p.startswith(("/api/wis/", "/api/payload/")):
+            return ["wis"]
+        if p.startswith("/api/benchmark/"):
+            return ["analytics"]
+        return None
+
+    def _enforce_user_rbac(self, method: str, norm_path: str) -> bool:
+        admin_expected = self._get_effective_admin_token()
+        if self._has_valid_admin_header(admin_expected):
+            return True
+        user = self._resolve_authenticated_user()
+        if user is None:
+            return True
+        if user.get("is_superadmin"):
+            return True
+        required = self._required_permissions_for_request(method, norm_path)
+        if not required:
+            return True
+        if any(user_has_permission(user, perm) for perm in required):
+            return True
+        self._send_json({"error": "Nemate pravo pristupa za ovu sekciju ili akciju."}, 403)
+        return False
+
+    def _build_session_cookie_header(self, value: str, max_age: int) -> str:
+        parts = [
+            f"{_PUBLIC_SESSION_COOKIE_NAME}={value}",
+            "Path=/",
+            "HttpOnly",
+            "SameSite=Lax",
+            f"Max-Age={int(max_age)}",
+        ]
+        if max_age <= 0:
+            parts.append("Expires=Thu, 01 Jan 1970 00:00:00 GMT")
+        xf_proto = (self.headers.get("X-Forwarded-Proto") or "").strip().lower() if getattr(self, "headers", None) else ""
+        if self._get_effective_public_url().startswith("https://") or xf_proto == "https":
+            parts.append("Secure")
+        return "; ".join(parts)
+
+    def _send_html(self, body_str: str, status: int = 200, extra_headers: list = None):
+        body = body_str.encode("utf-8")
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+            self.send_header("Pragma", "no-cache")
+            self.send_header("Expires", "0")
+            self._send_security_headers()
+            for k, v in (extra_headers or []):
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _enforce_public_auth_gate(self, path: str, query: str = "", is_post: bool = False) -> bool:
+        """
+        Fail-closed zaštita za zahteve koji stižu preko javnog proxyja (Cloudflare Tunnel).
+        Čisti LAN zahtevi (bez CF headera i bez public_host) nastavljaju nepromenjeno,
+        osim ako korisnik ima aktivnu korisničku sesiju (tada se proveravaju RBAC prava).
+        """
+        norm_p = (path or "/").rstrip("/") or "/"
+        method = "POST" if is_post else "GET"
+        if not self._is_public_proxy_request():
+            return self._enforce_user_rbac(method, norm_p)
+        admin_expected = self._get_effective_admin_token()
+        ustore = self._get_user_store()
+        has_users = ustore.has_active_users()
+        if not admin_expected and not has_users:
+            if path.startswith("/api/") or is_post:
+                self._send_json({"error": "Javni pristup je onemogućen (fail-closed): postavite SERVIS_HUB_ADMIN_TOKEN ili kreirajte korisnika."}, 503)
+            else:
+                self._send_html(_render_public_login_html("/", "Javni pristup je privremeno onemogućen (nema podešenog admin tokena ni korisnika)."), 503)
+            return False
+        if self._has_valid_admin_header(admin_expected) or self._resolve_authenticated_user() is not None:
+            return self._enforce_user_rbac(method, norm_p)
+        if path.startswith("/api/") or is_post:
+            self._send_json({"error": "Potrebna je serviserska prijava za pristup preko javnog domena."}, 401)
+            return False
+        raw_target = f"{path}?{query}" if query else path
+        safe_next = _sanitize_next_url(raw_target)
+        self.send_response(302)
+        self.send_header("Location", f"/auth/login?next={quote(safe_next, safe='')}")
+        self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+        self._send_security_headers()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return False
 
     def _require_client_upload_token(self) -> bool:
         client_expected = getattr(self.config, "client_token", None) if self.config else None
@@ -890,6 +1336,52 @@ class ServisHubHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
+        if path == "/auth/login":
+            qs = parse_qs(parsed.query)
+            next_url = _sanitize_next_url(qs.get("next", ["/"])[0])
+            err_code = qs.get("err", [""])[0]
+            err_msg = ""
+            if err_code == "1":
+                err_msg = "Neispravan serviserski token."
+            elif err_code == "rate":
+                err_msg = "Previše neuspešnih pokušaja. Pokušajte ponovo za 15 minuta."
+            self._send_html(_render_public_login_html(next_url, err_msg), 200)
+            return
+
+        if not self._enforce_public_auth_gate(path, parsed.query, is_post=False):
+            return
+
+        if path == "/api/auth/me":
+            admin_expected = self._get_effective_admin_token()
+            cur_user = self._resolve_authenticated_user()
+            is_hdr_admin = self._has_valid_admin_header(admin_expected)
+            if cur_user is None and is_hdr_admin:
+                cur_user = {
+                    "username": "admin_token",
+                    "display_name": "Admin Token",
+                    "permissions": list(ALL_PERMISSION_LIST),
+                    "is_superadmin": True,
+                    "disabled": False,
+                    "auth_mode": "token_header",
+                }
+            self._send_json({
+                "authenticated": cur_user is not None,
+                "user": cur_user,
+                "is_public_proxy": self._is_public_proxy_request(),
+                "available_permissions": get_available_permissions_payload(),
+            })
+            return
+
+        if path == "/api/users":
+            if not self._require_admin_token_if_configured("users"):
+                return
+            ustore = self._get_user_store()
+            self._send_json({
+                "users": ustore.list_users(),
+                "available_permissions": get_available_permissions_payload(),
+            })
+            return
+
         if path in ("/", "/index.html"):
             body = HTML_DASHBOARD.encode("utf-8")
             self.send_response(200)
@@ -906,7 +1398,7 @@ class ServisHubHandler(BaseHTTPRequestHandler):
         if path.startswith("/device/") or path.startswith("/karton/"):
             parts = path.strip("/").split("/", 1)
             raw_id = unquote(parts[1]).strip().strip("/") if len(parts) > 1 else ""
-            target = f"/?device={quote(raw_id, safe='')}&view=card" if raw_id else "/"
+            target = f"/?device={quote(raw_id, safe='')}&tab=overview" if raw_id else "/"
             self.send_response(302)
             self.send_header("Location", target)
             self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
@@ -915,13 +1407,24 @@ class ServisHubHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
 
-        if path in ("/static/dashboard.css", "/static/dashboard.js"):
-            static_dir = os.path.join(os.path.dirname(__file__), "web", "static")
-            fname = "dashboard.css" if path.endswith(".css") else "dashboard.js"
-            ctype = "text/css; charset=utf-8" if path.endswith(".css") else "application/javascript; charset=utf-8"
-            fpath = os.path.join(static_dir, fname)
-            if os.path.isfile(fpath):
-                with open(fpath, "rb") as sf:
+        m_static = _STATIC_ASSET_RE.fullmatch(path)
+        if m_static and ".." not in path and "\\" not in path:
+            subdir = m_static.group(1) or m_static.group(3)
+            fname = m_static.group(2) or m_static.group(4)
+            static_dir = os.path.realpath(os.path.join(os.path.dirname(__file__), "web", "static"))
+            fpath = os.path.join(static_dir, subdir, fname)
+            try:
+                real_fp = os.path.realpath(fpath)
+                is_safe = (
+                    not os.path.islink(fpath)
+                    and os.path.commonpath([static_dir, real_fp]) == static_dir
+                    and os.path.isfile(real_fp)
+                )
+            except (ValueError, OSError):
+                is_safe = False
+            if is_safe:
+                ctype = "text/css; charset=utf-8" if subdir == "css" else "application/javascript; charset=utf-8"
+                with open(real_fp, "rb") as sf:
                     body = sf.read().replace(b"__WIS_VERSION__", VERSION.encode("utf-8"))
                 self.send_response(200)
                 self.send_header("Content-Type", ctype)
@@ -935,18 +1438,112 @@ class ServisHubHandler(BaseHTTPRequestHandler):
         if path in ("/api/health", "/api/status"):
             uptime = int(time.time() - self.start_time)
             disk_info = compute_disk_usage_info(self.config)
+
+            admin_expected = self._get_effective_admin_token()
+            ustore = self._get_user_store()
+            cur_user = self._resolve_authenticated_user()
+            auth_required = bool(admin_expected) or ustore.has_active_users()
+            admin_authenticated = (
+                self._has_valid_admin_header(admin_expected)
+                or bool(cur_user and (cur_user.get("is_superadmin") or user_has_permission(cur_user, "users")))
+            )
+            public_session_authenticated = cur_user is not None
+            public_url_val = self._get_effective_public_url()
+
+            fleet_counts = {"total": 0, "active": 0, "done": 0, "warnings": 0, "agy": 0}
+            try:
+                devs = self.fleet_store.get_devices_summary() if self.fleet_store else {}
+                fleet_counts["total"] = len(devs)
+                for dv in devs.values():
+                    if not isinstance(dv, dict):
+                        continue
+                    lbl = str(dv.get("status_label") or "")
+                    lbl_u = lbl.upper()
+                    ho = str(dv.get("handover_status") or "").upper()
+                    if "AGY" in lbl_u:
+                        fleet_counts["agy"] += 1
+                    if (lbl in ("Zavrseno", "Završeno") or ho == "READY") and ho not in ("NEEDS_SERVICE", "FAILED"):
+                        fleet_counts["done"] += 1
+                    elif lbl in ("Aktivno", "Restart u toku") and dv.get("is_online"):
+                        fleet_counts["active"] += 1
+                    if lbl in ("Upozorenje", "NEEDS_ATTENTION") or ho in ("NEEDS_SERVICE", "FAILED", "READY_WITH_NOTE"):
+                        fleet_counts["warnings"] += 1
+            except Exception:
+                pass
+
+            storage_vitals = {}
+            for key in ("updates_dir", "driver_pool_dir", "reports_dir", "wis_dir"):
+                try:
+                    p = getattr(self.config, key, None) if self.config else None
+                    exists = bool(p and os.path.isdir(p))
+                    storage_vitals[key] = {
+                        "path": str(p or ""),
+                        "size_bytes": _safe_dir_size_bytes(p) if exists else 0,
+                        "exists": exists,
+                    }
+                except Exception:
+                    storage_vitals[key] = {"path": "", "size_bytes": 0, "exists": False}
+
+            srv = getattr(self, "server", None)
+            http_port = (
+                getattr(srv, "server_port", None)
+                or (srv.server_address[1] if srv and getattr(srv, "server_address", None) else None)
+                or (getattr(self.config, "port", 8080) if self.config else 8080)
+            )
+            udp_port = int(getattr(self.config, "udp_port", 8888) or 8888) if self.config else 8888
+
             status_payload = {
                 "status": "ok",
                 "uptime_sec": uptime,
                 "version": VERSION,
                 "release_status": RELEASE_STATUS,
+                "public_url": public_url_val,
                 "disk_usage": disk_info,
                 "low_disk_warning": disk_info["low_disk_warning"],
                 "critical_disk_warning": disk_info["critical_disk_warning"],
+                "server_vitals": {
+                    "uptime_sec": uptime,
+                    "http_port": int(http_port),
+                    "udp_port": udp_port,
+                    "public_url": public_url_val,
+                    "auth_required": auth_required,
+                    "admin_authenticated": admin_authenticated,
+                    "public_session_authenticated": public_session_authenticated,
+                    "current_user": cur_user.get("username") if cur_user else None,
+                    "fleet_counts": fleet_counts,
+                    "storage": storage_vitals,
+                    "version": VERSION,
+                    "release_status": RELEASE_STATUS,
+                },
             }
             if disk_info["critical_disk_warning"] or disk_info["low_disk_warning"]:
                 status_payload["status_message"] = disk_info["status_message"]
             self._send_json(status_payload)
+            return
+
+        if path == "/api/reports":
+            qs = parse_qs(parsed.query)
+            q_val = qs.get("q", [""])[0]
+            st_val = qs.get("status", [""])[0]
+            raw_limit = qs.get("limit", ["200"])[0]
+            try:
+                lim_val = int(raw_limit)
+            except (ValueError, TypeError):
+                lim_val = 200
+            reports_dir = getattr(self.config, "reports_dir", None) if self.config else None
+            fleet_snapshot = {}
+            try:
+                fleet_snapshot = self.fleet_store.get_devices_summary() if self.fleet_store else {}
+            except Exception:
+                fleet_snapshot = {}
+            result = list_archived_reports(
+                reports_dir=reports_dir,
+                fleet_devices=fleet_snapshot,
+                query=q_val,
+                status_filter=st_val,
+                limit=lim_val,
+            )
+            self._send_json(result, 200)
             return
 
         if path == "/api/model-profile":
@@ -1703,11 +2300,42 @@ class ServisHubHandler(BaseHTTPRequestHandler):
                 report_data = None
                 report_file = None
                 serial = None
+                clean_dev_lower = sanitize_id(dev_id).lower()
+                serial_candidates = []
+                if dev_id:
+                    serial_candidates.append(sanitize_id(dev_id))
+                    m_sn = re.match(r"^TK-(?:LAPTOP|DESKTOP|MINI-?PC|SERVER|WORKSTATION)-([A-Za-z0-9]+)$", dev_id, re.IGNORECASE)
+                    if m_sn:
+                        serial_candidates.append(sanitize_id(m_sn.group(1)))
+
                 with self.fleet_store.fleet_lock:
-                    dev = self.fleet_store.fleet_devices.get(dev_id, {})
+                    dev = self.fleet_store.fleet_devices.get(dev_id)
+                    if not isinstance(dev, dict) or not dev:
+                        for f_key, f_val in self.fleet_store.fleet_devices.items():
+                            if not isinstance(f_val, dict):
+                                continue
+                            f_hw = f_val.get("hw") if isinstance(f_val.get("hw"), dict) else {}
+                            cands = (
+                                f_key,
+                                f_val.get("device_id"),
+                                f_val.get("computer_name"),
+                                f_val.get("serial_number"),
+                                f_hw.get("serial"),
+                                f_hw.get("serial_number"),
+                            )
+                            if any(c and sanitize_id(str(c)).lower() == clean_dev_lower for c in cands):
+                                dev = f_val
+                                break
+                    if not isinstance(dev, dict):
+                        dev = {}
                     report_data = dev.get("latest_report")
                     report_file = dev.get("latest_report_file")
                     serial = (dev.get("hw") or {}).get("serial") or dev.get("serial_number")
+                    comp_name = dev.get("computer_name")
+                    if comp_name:
+                        serial_candidates.append(sanitize_id(str(comp_name)))
+                    if dev.get("device_id"):
+                        serial_candidates.append(sanitize_id(str(dev.get("device_id"))))
 
                 if report_data:
                     self._send_json(report_data)
@@ -1723,15 +2351,15 @@ class ServisHubHandler(BaseHTTPRequestHandler):
 
                 reports_dir = self.config.reports_dir
                 matching_files = []
-                clean_id = sanitize_id(dev_id)
-                clean_serial = sanitize_id(serial) if serial else None
+                if serial:
+                    serial_candidates.append(sanitize_id(str(serial)))
+                uniq_cands = [c for c in dict.fromkeys(serial_candidates) if c]
 
                 if os.path.exists(reports_dir):
                     for fn in os.listdir(reports_dir):
                         if not fn.endswith(".json"):
                             continue
-                        if (fn.startswith(f"report_{clean_id}_") or fn.endswith(f"_{clean_id}.json") or
-                            (clean_serial and (fn.startswith(f"report_{clean_serial}_") or fn.endswith(f"_{clean_serial}.json")))):
+                        if any(fn.startswith(f"report_{cid}_") or fn.endswith(f"_{cid}.json") for cid in uniq_cands):
                             matching_files.append(os.path.join(reports_dir, fn))
 
                 if matching_files:
@@ -1840,7 +2468,24 @@ class ServisHubHandler(BaseHTTPRequestHandler):
             parts = path.strip("/").split("/")
             if len(parts) >= 4 and parts[2] != "by-serial":
                 device_tag = unquote(parts[2]).strip()
-                history = get_device_history(device_tag, self.config.reports_dir)
+                resolved_tag = device_tag
+                serial_hint = None
+                clean_lower = sanitize_id(device_tag).lower()
+                with self.fleet_store.fleet_lock:
+                    dev = self.fleet_store.fleet_devices.get(device_tag)
+                    if not isinstance(dev, dict):
+                        for f_key, f_val in self.fleet_store.fleet_devices.items():
+                            if not isinstance(f_val, dict):
+                                continue
+                            f_hw = f_val.get("hw") if isinstance(f_val.get("hw"), dict) else {}
+                            cands = (f_key, f_val.get("device_id"), f_val.get("computer_name"), f_val.get("serial_number"), f_hw.get("serial"))
+                            if any(c and sanitize_id(str(c)).lower() == clean_lower for c in cands):
+                                dev = f_val
+                                resolved_tag = str(f_val.get("device_id") or f_key)
+                                break
+                    if isinstance(dev, dict):
+                        serial_hint = (dev.get("hw") or {}).get("serial") or dev.get("serial_number")
+                history = get_device_history(resolved_tag, self.config.reports_dir, serial_hint=serial_hint)
                 self._send_json(history, 200)
                 return
 
@@ -1898,6 +2543,211 @@ class ServisHubHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         norm_path = path.rstrip("/")
+
+        if norm_path == "/auth/logout":
+            clear_hdr = self._build_session_cookie_header("", 0)
+            accept_hdr = (self.headers.get("Accept") or "").lower()
+            ctype_hdr = (self.headers.get("Content-Type") or "").lower()
+            if "application/json" in accept_hdr or "application/json" in ctype_hdr:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Set-Cookie", clear_hdr)
+                self.send_header("Cache-Control", "no-store")
+                self._send_security_headers()
+                body = b'{"status":"ok"}'
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(303)
+            self.send_header("Location", "/auth/login")
+            self.send_header("Set-Cookie", clear_hdr)
+            self.send_header("Cache-Control", "no-store")
+            self._send_security_headers()
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        if norm_path == "/auth/login":
+            admin_expected = self._get_effective_admin_token()
+            ustore = self._get_user_store()
+            ctype_hdr = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            wants_json = ctype_hdr == "application/json" or "application/json" in (self.headers.get("Accept") or "").lower()
+            try:
+                clen = int(self.headers.get("Content-Length", 0))
+            except (ValueError, TypeError):
+                clen = 0
+            if clen < 0 or clen > 16384:
+                self._send_json({"error": "Nevalidna veličina zahteva."}, 400)
+                return
+            raw_body = self.rfile.read(clen) if clen > 0 else b""
+            username_val = ""
+            password_val = ""
+            token_val = ""
+            next_url = "/"
+            if ctype_hdr == "application/json":
+                try:
+                    data = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    if isinstance(data, dict):
+                        username_val = str(data.get("username") or "").strip()
+                        password_val = str(data.get("password") or "")
+                        token_val = str(data.get("token") or "").strip()
+                        next_url = _sanitize_next_url(data.get("next") or "/")
+                except Exception:
+                    self._send_json({"error": "Nevalidan JSON."}, 400)
+                    return
+            else:
+                try:
+                    form = parse_qs(raw_body.decode("utf-8"), keep_blank_values=True)
+                    username_val = str(form.get("username", [""])[0] or "").strip()
+                    password_val = str(form.get("password", [""])[0] or "")
+                    token_val = str(form.get("token", [""])[0] or "").strip()
+                    next_url = _sanitize_next_url(form.get("next", ["/"])[0])
+                except Exception:
+                    username_val = ""
+                    password_val = ""
+                    token_val = ""
+                    next_url = "/"
+
+            if not admin_expected and not ustore.has_active_users():
+                if wants_json:
+                    self._send_json({"error": "Prijava je onemogućena (nije podešen admin token ni korisnici)."}, 503)
+                else:
+                    self._send_html(_render_public_login_html(next_url, "Prijava je onemogućena: nije podešen admin token ni korisnici."), 503)
+                return
+
+            ip_key = self._get_client_rate_key()
+            if self._is_login_rate_limited(ip_key):
+                if wants_json:
+                    self._send_json({"error": "Previše neuspešnih pokušaja. Pokušajte ponovo za 15 minuta."}, 429)
+                else:
+                    self._send_html(_render_public_login_html(next_url, "Previše neuspešnih pokušaja. Pokušajte ponovo za 15 minuta."), 429)
+                return
+
+            logged_user = None
+            cookie_val = ""
+            if username_val or (password_val and not token_val):
+                logged_user = ustore.authenticate(username_val, password_val)
+                if logged_user is None:
+                    self._record_login_failure(ip_key)
+                    if wants_json:
+                        self._send_json({"error": "Neispravno korisničko ime ili lozinka."}, 401)
+                    else:
+                        self._send_html(_render_public_login_html(next_url, "Neispravno korisničko ime ili lozinka."), 401)
+                    return
+                secret = ustore.get_signing_secret(fallback_admin_token=admin_expected)
+                exp_ts = int(time.time()) + _PUBLIC_SESSION_TTL_SEC
+                cookie_val = sign_user_session(secret, logged_user["username"], logged_user["token_version"], exp_ts)
+            else:
+                if not admin_expected or not token_val or not hmac.compare_digest(token_val, admin_expected):
+                    self._record_login_failure(ip_key)
+                    if wants_json:
+                        self._send_json({"error": "Neispravan serviserski token."}, 401)
+                    else:
+                        self._send_html(_render_public_login_html(next_url, "Neispravan serviserski token."), 401)
+                    return
+                exp_ts = int(time.time()) + _PUBLIC_SESSION_TTL_SEC
+                cookie_val = _sign_public_session(admin_expected, exp_ts)
+
+            self._clear_login_failures(ip_key)
+            set_cookie = self._build_session_cookie_header(cookie_val, _PUBLIC_SESSION_TTL_SEC)
+            if wants_json:
+                resp_obj = {"status": "ok", "next": next_url}
+                if logged_user is not None:
+                    resp_obj["user"] = logged_user
+                body = json.dumps(resp_obj).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Set-Cookie", set_cookie)
+                self.send_header("Cache-Control", "no-store")
+                self._send_security_headers()
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(303)
+            self.send_header("Location", next_url)
+            self.send_header("Set-Cookie", set_cookie)
+            self.send_header("Cache-Control", "no-store")
+            self._send_security_headers()
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        if not self._enforce_public_auth_gate(path, parsed.query, is_post=True):
+            return
+
+        # Upravljanje korisnicima i pravima pristupa (RBAC)
+        if norm_path == "/api/users" or norm_path.startswith("/api/users/"):
+            if not self._require_admin_token_if_configured("users"):
+                return
+            try:
+                clen_u = int(self.headers.get("Content-Length", 0))
+            except (ValueError, TypeError):
+                clen_u = 0
+            if clen_u < 0 or clen_u > 65536:
+                self._send_json({"error": "Nevalidna veličina zahteva."}, 400)
+                return
+            raw_u = self.rfile.read(clen_u) if clen_u > 0 else b"{}"
+            try:
+                body_u = json.loads(raw_u.decode("utf-8")) if raw_u else {}
+                if not isinstance(body_u, dict):
+                    raise ValueError("Telo zahteva mora biti JSON objekat.")
+            except Exception as exc:
+                self._send_json({"error": f"Nevalidan JSON: {exc}"}, 400)
+                return
+
+            ustore = self._get_user_store()
+            if norm_path == "/api/users":
+                try:
+                    created = ustore.create_user(
+                        username=body_u.get("username", ""),
+                        password=body_u.get("password", ""),
+                        permissions=body_u.get("permissions") if isinstance(body_u.get("permissions"), list) else [],
+                        display_name=body_u.get("display_name", ""),
+                    )
+                    self._send_json({"status": "ok", "user": created}, 201)
+                except FileExistsError as fe:
+                    self._send_json({"error": str(fe)}, 409)
+                except ValueError as ve:
+                    self._send_json({"error": str(ve)}, 400)
+                return
+
+            parts_u = norm_path.strip("/").split("/")
+            if len(parts_u) == 4 and parts_u[0] == "api" and parts_u[1] == "users":
+                target_user = unquote(parts_u[2]).strip()
+                action_u = parts_u[3]
+                if action_u == "update":
+                    try:
+                        updated = ustore.update_user(
+                            username=target_user,
+                            display_name=body_u.get("display_name") if "display_name" in body_u else None,
+                            permissions=body_u.get("permissions") if "permissions" in body_u and isinstance(body_u.get("permissions"), list) else None,
+                            password=body_u.get("password") if "password" in body_u and body_u.get("password") else None,
+                            disabled=bool(body_u.get("disabled")) if "disabled" in body_u else None,
+                        )
+                        self._send_json({"status": "ok", "user": updated}, 200)
+                    except KeyError as ke:
+                        self._send_json({"error": str(ke)}, 404)
+                    except ValueError as ve:
+                        self._send_json({"error": str(ve)}, 400)
+                    return
+                if action_u == "delete":
+                    cur_user = self._resolve_authenticated_user()
+                    if cur_user and cur_user.get("username", "").lower() == target_user.lower():
+                        self._send_json({"error": "Ne možete obrisati sopstveni nalog."}, 400)
+                        return
+                    try:
+                        deleted = ustore.delete_user(target_user)
+                        if not deleted:
+                            self._send_json({"error": "Korisnik nije pronađen."}, 404)
+                            return
+                        self._send_json({"status": "ok"}, 200)
+                    except ValueError as ve:
+                        self._send_json({"error": str(ve)}, 400)
+                    return
+            self._send_json({"error": "Nepoznata korisnička ruta."}, 404)
+            return
 
         # 1. Specijalna binarna ruta za primanje frejmova ekrana (JPEG stream)
         if norm_path.startswith("/api/devices/") and norm_path.endswith("/screen-frame"):
@@ -2220,7 +3070,7 @@ class ServisHubHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/wis/usb/burn":
-            if not self._require_admin_token_if_configured():
+            if not self._require_admin_token_if_configured("wis"):
                 return
             if not isinstance(payload, dict):
                 self._send_json({"error": "Telo zahteva mora biti JSON objekat"}, 400)
@@ -2388,7 +3238,7 @@ class ServisHubHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/drivers/pool/sync-catalogs":
-            if not self._require_admin_token_if_configured():
+            if not self._require_admin_token_if_configured("drivers"):
                 return
             if payload is None:
                 payload = {}
@@ -2413,7 +3263,7 @@ class ServisHubHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/drivers/pool/ingest-oem":
-            if not self._require_admin_token_if_configured():
+            if not self._require_admin_token_if_configured("drivers"):
                 return
             if not isinstance(payload, dict):
                 self._send_json({"error": "Telo zahteva mora biti JSON objekat"}, 400)
@@ -2458,7 +3308,7 @@ class ServisHubHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/drivers/pool/migrate":
-            if not self._require_admin_token_if_configured():
+            if not self._require_admin_token_if_configured("drivers"):
                 return
             if payload is None:
                 payload = {}
@@ -2499,7 +3349,7 @@ class ServisHubHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/drivers/pool/prune":
-            if not self._require_admin_token_if_configured():
+            if not self._require_admin_token_if_configured("drivers"):
                 return
             if payload is None:
                 payload = {}
@@ -2922,7 +3772,7 @@ class ServisHubHandler(BaseHTTPRequestHandler):
                 return
 
         if path == "/api/fleet/command":
-            if not self._require_admin_token_if_configured():
+            if not self._require_admin_token_if_configured("commands"):
                 return
             if not isinstance(payload, dict):
                 self._send_json({"error": "Telo zahteva mora biti JSON objekat"}, 400)
@@ -2933,6 +3783,7 @@ class ServisHubHandler(BaseHTTPRequestHandler):
             filter_status = payload.get("filter_status")
             filter_phase = payload.get("filter_phase")
             version_lt = payload.get("version_lt")
+            device_ids = payload.get("device_ids")
 
             try:
                 res = self.fleet_store.enqueue_fleet_command(
@@ -2941,6 +3792,7 @@ class ServisHubHandler(BaseHTTPRequestHandler):
                     filter_status=filter_status,
                     filter_phase=filter_phase,
                     version_lt=version_lt,
+                    device_ids=device_ids,
                 )
             except ValueError as e:
                 self._send_json({"error": f"Nevalidna broadcast komanda: {e}"}, 400)
@@ -3023,7 +3875,7 @@ class ServisHubHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/devices/") and (path.endswith("/command") or path.endswith("/commands")):
             parts = path.strip("/").split("/")
             if len(parts) >= 4 and parts[0] == "api" and parts[1] == "devices" and parts[3] in ("command", "commands"):
-                if not self._require_admin_token_if_configured():
+                if not self._require_admin_token_if_configured("commands"):
                     return
                 raw_dev_id = parts[2]
                 device_id = unquote(raw_dev_id).strip()
@@ -3691,7 +4543,7 @@ class ServisHubHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/updates/prune":
-            if not self._require_admin_token_if_configured():
+            if not self._require_admin_token_if_configured("updates"):
                 return
             if payload is None:
                 payload = {}

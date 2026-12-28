@@ -2827,7 +2827,8 @@ namespace WIS.UI
         public string WisVersionFooterText { get { return _wisVersionFooterText; } set { SetProperty(ref _wisVersionFooterText, value); } }
 
         // ------------------ SREDNJI PANEL: QR KOD KARTONA UREĐAJA (SERVISHUB) ------------------
-        private string _deviceCardHubUrl = "";
+        public const string DefaultPublicQrBaseUrl = "https://wis.ig-systems.rs";
+        private string _deviceCardHubUrl = DefaultPublicQrBaseUrl;
         private string _deviceCardUrl = "";
         private string _deviceCardStatusText = LocalizationService.Get("MdlHubConnecting", "Povezivanje sa ServisHub serverom...");
         private BitmapSource _deviceCardQrImage;
@@ -2856,7 +2857,7 @@ namespace WIS.UI
             RefreshDeviceCardQr();
         }
 
-        public void UpdateServiceHubConnection(string hubUrl, string hubVersion, bool isConnected)
+        public void UpdateServiceHubConnection(string hubUrl, string hubVersion, bool isConnected, string publicUrl = null)
         {
             ServiceHubConnected = isConnected;
             ServiceHubIndicatorBrush = isConnected
@@ -2882,9 +2883,13 @@ namespace WIS.UI
                 ServiceHubFooterText = "ServiceHUB";
             }
 
-            if (isConnected && !string.IsNullOrEmpty(hubUrl))
+            if (isConnected)
             {
-                UpdateDeviceCardHubUrl(hubUrl);
+                string cleanPublic = (publicUrl ?? "").Trim().TrimEnd('/');
+                bool usePublic = cleanPublic.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                    || cleanPublic.StartsWith("http://", StringComparison.OrdinalIgnoreCase);
+                string qrBase = usePublic ? cleanPublic : DefaultPublicQrBaseUrl;
+                UpdateDeviceCardHubUrl(qrBase);
             }
         }
 

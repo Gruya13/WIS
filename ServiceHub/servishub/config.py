@@ -9,6 +9,7 @@ import shutil
 import tempfile
 import time
 from typing import Any, Dict, Optional, Tuple
+from urllib.parse import urlparse
 
 # Podrazumevane mrežne konstante
 DEFAULT_HOST = os.environ.get("SERVIS_HUB_HOST", "0.0.0.0")
@@ -57,6 +58,7 @@ DEFAULT_OEM_CATALOG_STALE_HOURS = float(os.environ.get("SERVIS_OEM_CATALOG_STALE
 DEFAULT_DELETE_INGESTED_ARCHIVES = os.environ.get("SERVIS_POOL_DELETE_INGESTED_ARCHIVES", "1").strip().lower() not in (
     "0", "false", "no", "off"
 )
+DEFAULT_PUBLIC_URL = "https://wis.ig-systems.rs"
 
 
 def _is_active_temp_name(filename: str) -> bool:
@@ -267,6 +269,7 @@ class HubConfig:
         client_token: str = None,
         allow_unauthenticated_lan: bool = None,
         cors_origins: list = None,
+        public_url: str = None,
         max_screen_frames_bytes: int = 256 * 1024 * 1024,
         screen_frame_ttl_sec: float = 60.0,
         live_log_retention_days: int = 30,
@@ -310,6 +313,28 @@ class HubConfig:
         else:
             raw_cors = os.environ.get("SERVIS_HUB_CORS_ORIGINS", "")
             self.cors_origins = [x.strip() for x in raw_cors.split(",") if x.strip()]
+
+        if isinstance(public_url, str):
+            raw_public_url = public_url
+        elif "SERVIS_HUB_PUBLIC_URL" in os.environ:
+            raw_public_url = os.environ.get("SERVIS_HUB_PUBLIC_URL", "")
+        else:
+            raw_public_url = DEFAULT_PUBLIC_URL
+        raw_public_url = (raw_public_url or "").strip().rstrip("/")
+        if raw_public_url.startswith(("https://", "http://")):
+            parsed_pub = urlparse(raw_public_url)
+            if parsed_pub.hostname:
+                self.public_url = raw_public_url
+                self.public_host = parsed_pub.hostname.lower()
+                pub_origin = f"{parsed_pub.scheme.lower()}://{parsed_pub.netloc}"
+                if pub_origin not in self.cors_origins:
+                    self.cors_origins.append(pub_origin)
+            else:
+                self.public_url = ""
+                self.public_host = ""
+        else:
+            self.public_url = ""
+            self.public_host = ""
         self.max_screen_frames_bytes = int(max_screen_frames_bytes)
         self.screen_frame_ttl_sec = float(screen_frame_ttl_sec)
         self.live_log_retention_days = int(live_log_retention_days)

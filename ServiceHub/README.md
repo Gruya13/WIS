@@ -129,7 +129,7 @@ ServiceHub/
 │   └── web/                       # Korisnički interfejs
 │       ├── __init__.py
 │       ├── dashboard.py           # Učitavač Web Cockpita i izvoz HTML_DASHBOARD ugovora
-│       └── static/                # Razdvojeni index.html, dashboard.css i dashboard.js
+│       └── static/                # Modularni index.html, css/ (tokens, layout, components) i js/ (9 modula)
 ├── tests/                         # 32 testna modula — 299 unittest metoda (279 PASS, 20 skipped)
 │   ├── test_benchmark_and_predictive.py # Testovi WIS Benchmark-a, Model DNA i Predictive Cache-a
 │   ├── test_hwid.py               # Testovi normalizacije hardvera
@@ -646,7 +646,7 @@ Referentni Stitch prototipovi i ekrani arhivirani su u [`docs/stitch_designs/`](
 ### 1. Vizuelni Identitet i Google Stitch Dizajn Sistem
 - **Linear / Vercel Estetika:** Duboka slate pozadina platna (`#0F172A`), povišene kartice i paneli (`#1E293B`), suptilne 1px bordure (`#334155`) i Sky Blue akcenat (`#38bdf8`).
 - **WCAG AA Kontrast & Tipografija:** Visoki kontrast teksta (`#F8FAFC`), podrška za sistem fontove (`Inter`, `-apple-system`, `Cascadia Code` za logove) i 4px baseline mreža za maksimalnu informacionu gustinu bez vizuelnog zamora.
-- **Zero-Dependency Arhitektura:** 100% čist Vanilla HTML5, CSS3 i Vanilla JavaScript razdvojen u [`servishub/web/static/`](servishub/web/static/) (`index.html`, `dashboard.css`, `dashboard.js`) uz `servishub.web.dashboard` loader — nula eksternih Node.js/npm zavisnosti.
+- **Zero-Dependency Arhitektura:** 100% čist Vanilla HTML5, CSS3 i Vanilla JavaScript organizovan u [`servishub/web/static/`](servishub/web/static/) (`index.html`, `css/{tokens,layout,components}.css`, `js/{core,fleet,cockpit,records,drivers,updates,wis_media,analytics,app}.js`) uz `servishub.web.dashboard` bundler — nula eksternih Node.js/npm zavisnosti.
 
 ### 2. Collapsible Levi Sidebar (`.sidebar`)
 - **Ergonomija Radnog Stola:** Oslobađa horizontalni i vertikalni radni prostor. Širina je 275 px u punom prikazu, sa mogućnošću trenutnog skupljanja na 68 px (`toggleSidebar()`).

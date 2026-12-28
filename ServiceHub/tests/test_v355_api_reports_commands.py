@@ -896,16 +896,19 @@ class TestV355ApiReportsCommands(unittest.TestCase):
             "autopilot": free_norm,
         }), "READY")
 
-        # 5. Provera XSS escaping-a u dashboard.js za Autopilot polja
-        js_path = os.path.join(ROOT_DIR, "servishub", "web", "static", "dashboard.js")
-        with open(js_path, "r", encoding="utf-8") as f:
-            js_src = f.read()
+        # 5. Provera XSS escaping-a u modularnim JS fajlovima (core.js + cockpit.js) za Autopilot polja
+        js_dir = os.path.join(ROOT_DIR, "servishub", "web", "static", "js")
+        js_parts = []
+        for fn in ("core.js", "cockpit.js"):
+            with open(os.path.join(js_dir, fn), "r", encoding="utf-8") as f:
+                js_parts.append(f.read())
+        js_src = "\n".join(js_parts)
         self.assertIn("IMA AUTOPILOT", js_src)
         self.assertIn("NEMA AUTOPILOT", js_src)
         self.assertIn("NIJE PROVERENO", js_src)
         self.assertIn("escapeHtml(apTenant", js_src)
-        self.assertIn("escapeHtml(ap.assigned_device_name)", js_src)
-        self.assertIn("escapeHtml(ap.matrix_code)", js_src)
+        self.assertRegex(js_src, r"escapeHtml\([^)]*ap\.assigned_device_name")
+        self.assertIn("escapeHtml(ap.matrix_code", js_src)
 
 
 if __name__ == "__main__":

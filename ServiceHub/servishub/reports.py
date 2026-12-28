@@ -2549,3 +2549,619 @@ def save_device_checkpoint(clean_id: str, payload: dict, reports_dir: str = None
         "dnevnik_file": dnevnik_path,
     }
 
+
+def _extract_hwtest_summary(hwtest) -> dict | None:
+    """Izdvaja sažete brojače (pass/fail/skip/overall) iz hwtest objekta."""
+    if not isinstance(hwtest, dict) or not hwtest:
+        return None
+    summary = hwtest.get("summary") if isinstance(hwtest.get("summary"), dict) else {}
+
+    def _as_int(val):
+        if val is None or isinstance(val, bool):
+            return 0
+        try:
+            return max(0, int(val))
+        except (ValueError, TypeError):
+            return 0
+
+    pass_cnt = _as_int(summary.get("pass") if "pass" in summary else summary.get("passed"))
+    fail_cnt = _as_int(summary.get("fail") if "fail" in summary else summary.get("failed"))
+    skip_cnt = _as_int(summary.get("skip") if "skip" in summary else summary.get("skipped"))
+    overall = str(summary.get("overall") or "").strip().upper()
+
+    tests = hwtest.get("tests")
+    if isinstance(tests, list) and tests and (pass_cnt + fail_cnt + skip_cnt == 0):
+        for t in tests:
+            if not isinstance(t, dict):
+                continue
+            st = str(t.get("status") or "").strip().upper()
+            if st in ("PASS", "PASSED", "OK", "SUCCESS"):
+                pass_cnt += 1
+            elif st in ("FAIL", "FAILED", "ERROR", "CRITICAL"):
+                fail_cnt += 1
+            elif st in ("SKIP", "SKIPPED", "PENDING"):
+                skip_cnt += 1
+
+    if not overall:
+        if fail_cnt > 0 or hwtest.get("passed") is False:
+            overall = "FAIL"
+        elif skip_cnt > 0 and pass_cnt > 0:
+            overall = "PASS_WITH_SKIP"
+        elif pass_cnt > 0 or hwtest.get("passed") is True:
+            overall = "PASS"
+        else:
+            overall = "UNKNOWN"
+
+    return {
+        "pass": pass_cnt,
+        "fail": fail_cnt,
+        "skip": skip_cnt,
+        "overall": overall,
+    }
+
+
+def _extract_smart_summary(rec: dict, nested: dict) -> dict | None:
+    """Izdvaja kanonski SMART sažetak (category i ssd_health) ako postoji."""
+    def _pick(key: str):
+        val = rec.get(key)
+        if val is None and isinstance(nested, dict):
+            val = nested.get(key)
+        return val
+
+    raw_smart = _pick("smart")
+    ssd_pct = _pick("ssd_health_percent")
+    ssd_cat = _pick("ssd_health_category")
+    if isinstance(raw_smart, dict) and raw_smart:
+        cat = str(raw_smart.get("category") or raw_smart.get("status") or ssd_cat or "").strip()
+        health = raw_smart.get("ssd_health")
+        if health is None:
+            health = raw_smart.get("SsdHealth")
+        if health is None:
+            health = raw_smart.get("health_percent")
+        if health is None:
+            health = raw_smart.get("percent")
+        if health is None and ssd_pct not in (None, ""):
+            health = ssd_pct
+        if cat or health is not None:
+            return {"category": cat or "UNKNOWN", "ssd_health": health}
+    if ssd_cat or ssd_pct not in (None, ""):
+        return {
+            "category": str(ssd_cat or "UNKNOWN").strip(),
+            "ssd_health": ssd_pct if ssd_pct not in ("",) else None,
+        }
+    return None
+
+
+def _extract_warranty_summary(rec: dict, nested: dict) -> dict | None:
+    """Izdvaja warranty objekat iz zapisa ili ugnježdenog oem objekta."""
+    for src in (rec, nested):
+        if not isinstance(src, dict):
+            continue
+        w = src.get("warranty")
+        if isinstance(w, dict) and w:
+            return dict(w)
+        oem = src.get("oem")
+        if isinstance(oem, dict):
+            if isinstance(oem.get("warranty"), dict) and oem["warranty"]:
+                return dict(oem["warranty"])
+    return None
+
+
+def _parse_duration_sec_and_fmt(rec: dict, nested: dict) -> tuple[int, str]:
+    """Izdvaja trajanje instalacije u sekundama i formatiran string."""
+    raw_sec = None
+    raw_fmt = ""
+    for src in (rec, nested):
+        if not isinstance(src, dict):
+            continue
+        if raw_sec is None:
+            for k in ("duration_seconds", "duration_sec", "duration"):
+                v = src.get(k)
+                if v not in (None, "") and not isinstance(v, bool):
+                    raw_sec = v
+                    break
+        if not raw_fmt:
+            fv = str(src.get("duration_formatted") or "").strip()
+            if fv and fv.upper() not in ("N/A", "NONE", "NULL"):
+                raw_fmt = fv
+
+    if raw_sec is None:
+        for src in (rec, nested):
+            bm = src.get("benchmark") if isinstance(src, dict) else None
+            if isinstance(bm, dict) and bm.get("total_phase_duration_sec") not in (None, ""):
+                raw_sec = bm.get("total_phase_duration_sec")
+                break
+
+    dur_sec = 0
+    if raw_sec is not None:
+        if isinstance(raw_sec, (int, float)):
+            dur_sec = max(0, int(raw_sec))
+        else:
+            s = str(raw_sec).strip()
+            if s.isdigit():
+                dur_sec = int(s)
+            else:
+                m_hms = re.fullmatch(r"(\d{1,3}):(\d{1,2}):(\d{1,2})", s)
+                m_ms = re.fullmatch(r"(\d{1,3}):(\d{1,2})", s)
+                if m_hms:
+                    dur_sec = int(m_hms.group(1)) * 3600 + int(m_hms.group(2)) * 60 + int(m_hms.group(3))
+                elif m_ms:
+                    dur_sec = int(m_ms.group(1)) * 60 + int(m_ms.group(2))
+                else:
+                    matched = False
+                    for pat, mult in ((r"(\d+)\s*h", 3600), (r"(\d+)\s*m", 60), (r"(\d+)\s*s", 1)):
+                        m_u = re.search(pat, s, re.IGNORECASE)
+                        if m_u:
+                            dur_sec += int(m_u.group(1)) * mult
+                            matched = True
+                    if not matched:
+                        try:
+                            dur_sec = max(0, int(float(s)))
+                        except (ValueError, TypeError):
+                            dur_sec = 0
+
+    if not raw_fmt and dur_sec > 0:
+        if dur_sec >= 3600:
+            raw_fmt = f"{dur_sec // 3600}h {(dur_sec % 3600) // 60}m {dur_sec % 60:02d}s"
+        else:
+            raw_fmt = f"{dur_sec // 60}m {dur_sec % 60:02d}s"
+    return dur_sec, raw_fmt or "—"
+
+
+def _is_autopilot_flagged(ap_obj) -> bool:
+    if not isinstance(ap_obj, dict) or not ap_obj:
+        return False
+    if ap_obj.get("is_locked") is True or ap_obj.get("is_registered") is True:
+        return True
+    if str(ap_obj.get("binary_verdict") or "").strip().upper() == "IMA_AUTOPILOT":
+        return True
+    if str(ap_obj.get("status") or "").strip().upper() in ("AUTOPILOT", "LOCKED", "IMA_AUTOPILOT"):
+        return True
+    return False
+
+
+def list_archived_reports(
+    reports_dir: str,
+    fleet_devices: dict = None,
+    query: str = "",
+    status_filter: str = "",
+    limit: int = 200,
+) -> dict:
+    """
+    Bezbedno skenira `reports_dir` (*.json kartone sortirano po vremenu izmene opadajuće,
+    ignorišući nevalidan JSON/IO greške i symlinkove) i spaja ih sa aktivnim `fleet_devices`
+    iz memorije bez duplikata po normalizovanom `serial` ili `device_id`.
+    """
+    try:
+        eff_limit = max(1, min(1000, int(limit)))
+    except (ValueError, TypeError):
+        eff_limit = 200
+
+    q_norm = str(query or "").strip().lower()
+    sf_norm = str(status_filter or "").strip().lower()
+    if sf_norm == "all":
+        sf_norm = ""
+
+    def _clean_ident(val) -> str:
+        if val is None or isinstance(val, bool):
+            return ""
+        s = str(val).strip()
+        if not s or _is_empty_or_placeholder_report_hw_val(s):
+            return ""
+        return s
+
+    def _extract_meta(rec: dict, fallback_id: str = "") -> tuple[str, str, str, str, str]:
+        nested = rec.get("latest_report") if isinstance(rec.get("latest_report"), dict) else {}
+        hw = {}
+        for src in (nested, rec):
+            for hk in ("hw", "hardware"):
+                if isinstance(src.get(hk), dict):
+                    hw.update({k: v for k, v in src[hk].items() if v not in (None, "")})
+        comp_name = (
+            _clean_ident(rec.get("computer_name"))
+            or _clean_ident(nested.get("computer_name"))
+            or _clean_ident(rec.get("device_tag"))
+            or _clean_ident(fallback_id)
+        )
+        dev_id = (
+            _clean_ident(rec.get("device_id"))
+            or _clean_ident(nested.get("device_id"))
+            or comp_name
+            or _clean_ident(fallback_id)
+        )
+        serial = ""
+        for cand in (
+            rec.get("serial_number"),
+            rec.get("serial"),
+            nested.get("serial_number"),
+            nested.get("serial"),
+            hw.get("serial_number"),
+            hw.get("serial"),
+        ):
+            c_sn = _clean_ident(cand)
+            if c_sn:
+                serial = c_sn
+                break
+        manufacturer = (
+            _clean_ident(rec.get("manufacturer"))
+            or _clean_ident(nested.get("manufacturer"))
+            or _clean_ident(hw.get("manufacturer"))
+            or _clean_ident(hw.get("oem"))
+        )
+        model = (
+            _clean_ident(rec.get("model"))
+            or _clean_ident(nested.get("model"))
+            or _clean_ident(hw.get("model"))
+        )
+        return dev_id, serial, comp_name or dev_id, manufacturer, model
+
+    def _dedup_keys(dev_id: str, serial: str, comp_name: str) -> list[str]:
+        keys = []
+        if serial:
+            sn_s = sanitize_id(serial).upper()
+            if sn_s and sn_s != "UNKNOWN":
+                keys.append(f"SN:{sn_s}")
+        for cand in (dev_id, comp_name):
+            if cand:
+                id_s = sanitize_id(cand).upper()
+                if id_s and id_s != "UNKNOWN":
+                    keys.append(f"ID:{id_s}")
+        return keys
+
+    # Indeksiranje AGY podfoldera za agy_count i eventualne dopunske meta podatke
+    agy_counts_by_key: dict[str, int] = {}
+    agy_meta_by_key: dict[str, dict] = {}
+
+    entries_by_slot: list[dict] = []
+    key_to_slot: dict[str, int] = {}
+
+    def _register_or_merge(
+        raw_rec: dict,
+        fallback_id: str = "",
+        report_file: str = "",
+        has_report: bool = False,
+        is_online: bool = False,
+        file_mtime: float = 0.0,
+        from_memory: bool = False,
+    ):
+        if not isinstance(raw_rec, dict):
+            return
+        dev_id, serial, comp_name, manufacturer, model = _extract_meta(raw_rec, fallback_id=fallback_id)
+        dkeys = _dedup_keys(dev_id, serial, comp_name)
+        if not dkeys:
+            return
+
+        slot_idx = None
+        for dk in dkeys:
+            if dk in key_to_slot:
+                slot_idx = key_to_slot[dk]
+                break
+
+        nested = raw_rec.get("latest_report") if isinstance(raw_rec.get("latest_report"), dict) else {}
+        raw_ts = (
+            raw_rec.get("timestamp")
+            or raw_rec.get("completed_at")
+            or raw_rec.get("last_seen")
+            or nested.get("timestamp")
+            or nested.get("completed_at")
+        )
+        ts_val, ts_iso = _parse_history_ts_and_iso(raw_ts, fname=report_file)
+        if ts_val <= 0.0 and file_mtime > 0.0:
+            ts_val = float(file_mtime)
+            try:
+                ts_iso = datetime.fromtimestamp(ts_val, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            except Exception:
+                ts_iso = ""
+
+        if slot_idx is None:
+            slot = {
+                "raw": dict(raw_rec),
+                "device_id": dev_id or comp_name,
+                "serial": serial,
+                "computer_name": comp_name or dev_id,
+                "manufacturer": manufacturer,
+                "model": model,
+                "timestamp": ts_val,
+                "timestamp_iso": ts_iso,
+                "report_file": os.path.basename(report_file) if report_file else "",
+                "has_report": bool(has_report),
+                "is_online": bool(is_online),
+                "from_memory": bool(from_memory),
+                "keys": set(dkeys),
+            }
+            slot_idx = len(entries_by_slot)
+            entries_by_slot.append(slot)
+            for dk in dkeys:
+                key_to_slot[dk] = slot_idx
+            return
+
+        slot = entries_by_slot[slot_idx]
+        # Spajanje postojećeg i novog zapisa bez gubitka važnih polja
+        existing_raw = slot["raw"]
+        if from_memory:
+            merged_raw = dict(existing_raw)
+            for k, v in raw_rec.items():
+                if v not in (None, "", {}, []):
+                    if k == "autopilot":
+                        merged_raw["autopilot"] = merge_autopilot_status(existing_raw.get("autopilot"), v)
+                    elif k == "latest_report" and isinstance(v, dict):
+                        if not isinstance(merged_raw.get("latest_report"), dict) or not merged_raw.get("latest_report"):
+                            merged_raw["latest_report"] = v
+                    else:
+                        merged_raw[k] = v
+            slot["raw"] = merged_raw
+            slot["is_online"] = bool(slot["is_online"] or is_online)
+            slot["from_memory"] = True
+            if has_report:
+                slot["has_report"] = True
+        else:
+            # Disk fajl (stariji od već viđenog ili noviji): dopuni prazna polja i sačuvaj najnoviji report_file
+            merged_raw = dict(raw_rec)
+            for k, v in existing_raw.items():
+                if v not in (None, "", {}, []):
+                    if k == "autopilot":
+                        merged_raw["autopilot"] = merge_autopilot_status(raw_rec.get("autopilot"), v)
+                    else:
+                        merged_raw[k] = v
+            slot["raw"] = merged_raw
+            if has_report:
+                slot["has_report"] = True
+            if report_file and not slot["report_file"]:
+                slot["report_file"] = os.path.basename(report_file)
+
+        if dev_id and (not slot["device_id"] or slot["device_id"].startswith("DESKTOP-")):
+            slot["device_id"] = dev_id
+        if serial and not slot["serial"]:
+            slot["serial"] = serial
+        if comp_name and (not slot["computer_name"] or (comp_name.startswith("TK-") and slot["computer_name"].startswith("DESKTOP-"))):
+            slot["computer_name"] = comp_name
+        if manufacturer and not slot["manufacturer"]:
+            slot["manufacturer"] = manufacturer
+        if model and not slot["model"]:
+            slot["model"] = model
+        if ts_val > slot["timestamp"]:
+            slot["timestamp"] = ts_val
+            if ts_iso:
+                slot["timestamp_iso"] = ts_iso
+
+        for dk in dkeys:
+            slot["keys"].add(dk)
+            key_to_slot[dk] = slot_idx
+
+    # 1. Skeniranje reports_dir (bez praćenja symlinkova, bez path traversala)
+    if reports_dir and os.path.isdir(reports_dir) and not os.path.islink(reports_dir):
+        real_base = os.path.realpath(reports_dir)
+        json_files = []
+        try:
+            with os.scandir(reports_dir) as it:
+                for entry in it:
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        name = entry.name
+                        if ".." in name or "/" in name or "\\" in name:
+                            continue
+                        if entry.is_file(follow_symlinks=False):
+                            low = name.lower()
+                            if not low.endswith(".json") or low.endswith(".tmp") or low == "device_info.json":
+                                continue
+                            fp = entry.path
+                            if os.path.commonpath([real_base, os.path.realpath(fp)]) != real_base:
+                                continue
+                            st = entry.stat(follow_symlinks=False)
+                            json_files.append((float(st.st_mtime), name, fp))
+                        elif entry.is_dir(follow_symlinks=False):
+                            sub_path = entry.path
+                            if os.path.commonpath([real_base, os.path.realpath(sub_path)]) != real_base:
+                                continue
+                            # Brojanje AGY sesija u sub_path/sessions/
+                            sess_dir = os.path.join(sub_path, "sessions")
+                            sess_cnt = 0
+                            if os.path.isdir(sess_dir) and not os.path.islink(sess_dir):
+                                try:
+                                    with os.scandir(sess_dir) as sit:
+                                        for se in sit:
+                                            if not se.is_symlink() and se.is_file(follow_symlinks=False) and se.name.lower().endswith(".json"):
+                                                sess_cnt += 1
+                                except OSError:
+                                    pass
+                            dinfo_path = os.path.join(sub_path, "DEVICE_INFO.json")
+                            dinfo = {}
+                            if os.path.isfile(dinfo_path) and not os.path.islink(dinfo_path):
+                                try:
+                                    with open(dinfo_path, "r", encoding="utf-8") as df:
+                                        loaded = json.load(df)
+                                        if isinstance(loaded, dict):
+                                            dinfo = loaded
+                                except Exception:
+                                    dinfo = {}
+                            d_id, d_sn, d_cn, _, _ = _extract_meta(dinfo, fallback_id=name)
+                            sub_keys = _dedup_keys(d_id, d_sn, d_cn or name)
+                            for sk in sub_keys:
+                                if sess_cnt > agy_counts_by_key.get(sk, 0):
+                                    agy_counts_by_key[sk] = sess_cnt
+                                if dinfo and sk not in agy_meta_by_key:
+                                    agy_meta_by_key[sk] = dinfo
+                    except (OSError, ValueError):
+                        continue
+        except OSError:
+            json_files = []
+
+        # Sortiraj po mtime opadajuće (najnoviji prvi)
+        json_files.sort(key=lambda x: x[0], reverse=True)
+        for mtime, fname, fp in json_files:
+            try:
+                with open(fp, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if not isinstance(data, dict):
+                    continue
+                _register_or_merge(
+                    raw_rec=data,
+                    fallback_id=os.path.splitext(fname)[0],
+                    report_file=os.path.basename(fname),
+                    has_report=True,
+                    is_online=False,
+                    file_mtime=mtime,
+                    from_memory=False,
+                )
+            except Exception:
+                continue
+
+    # 2. Spajanje sa aktivnim fleet_devices iz memorije
+    if isinstance(fleet_devices, dict):
+        for dev_key, dev in fleet_devices.items():
+            if not isinstance(dev, dict):
+                continue
+            has_mem_rep = bool(
+                (isinstance(dev.get("latest_report"), dict) and dev.get("latest_report"))
+                or dev.get("latest_report_file")
+                or dev.get("_has_in_memory_report")
+            )
+            rep_base = os.path.basename(str(dev.get("latest_report_file") or "")) if dev.get("latest_report_file") else ""
+            _register_or_merge(
+                raw_rec=dev,
+                fallback_id=str(dev_key),
+                report_file=rep_base,
+                has_report=has_mem_rep,
+                is_online=bool(dev.get("is_online")),
+                file_mtime=0.0,
+                from_memory=True,
+            )
+
+    # 3. Formiranje kanonskih sažetaka
+    all_items: list[dict] = []
+    for slot in entries_by_slot:
+        rec = slot["raw"]
+        nested = rec.get("latest_report") if isinstance(rec.get("latest_report"), dict) else {}
+
+        # Dopuna AGY brojača iz AGY podfoldera ili iz polja zapisa
+        agy_count = 0
+        for val in (rec.get("agy_count"), nested.get("agy_count")):
+            if isinstance(val, int) and not isinstance(val, bool) and val > agy_count:
+                agy_count = val
+        for sk in slot["keys"]:
+            if agy_counts_by_key.get(sk, 0) > agy_count:
+                agy_count = agy_counts_by_key[sk]
+        status_label = str(rec.get("status_label") or nested.get("status_label") or "").strip()
+        if agy_count == 0 and ("AGY" in status_label.upper() or str(rec.get("agy_status") or "").strip()):
+            agy_count = 1
+
+        # Handover status
+        eval_rec = dict(rec)
+        if slot["has_report"] and not eval_rec.get("latest_report_file"):
+            eval_rec["_has_in_memory_report"] = True
+        handover_status = compute_handover_status(eval_rec)
+
+        if not status_label:
+            if handover_status == "READY":
+                status_label = "Zavrseno"
+            elif handover_status == "READY_WITH_NOTE":
+                status_label = "Napomena"
+            elif handover_status == "FAILED":
+                status_label = "Kvar"
+            elif slot["is_online"]:
+                status_label = "Aktivno"
+            else:
+                status_label = "NEEDS_ATTENTION" if handover_status == "NEEDS_SERVICE" else "Offline"
+
+        # Autopilot
+        raw_ap = rec.get("autopilot") if isinstance(rec.get("autopilot"), dict) and rec.get("autopilot") else nested.get("autopilot")
+        ap_out = None
+        if isinstance(raw_ap, dict) and raw_ap:
+            if has_canonical_autopilot_fields(raw_ap) or _ap_clean_str(raw_ap.get("status"), 64).upper() in ("AUTOPILOT", "LOCKED", "IMA_AUTOPILOT"):
+                ap_out = normalize_autopilot_payload(raw_ap)
+            else:
+                ap_out = dict(raw_ap)
+
+        # HwTest sažetak
+        raw_hwtest = rec.get("hwtest") if isinstance(rec.get("hwtest"), dict) and rec.get("hwtest") else nested.get("hwtest")
+        hwtest_summary = _extract_hwtest_summary(raw_hwtest)
+
+        # SMART i garancija
+        smart_summary = _extract_smart_summary(rec, nested)
+        warranty_summary = _extract_warranty_summary(rec, nested)
+
+        # Trajanje
+        dur_sec, dur_fmt = _parse_duration_sec_and_fmt(rec, nested)
+
+        # Osiguraj isključivo basename za report_file (nikad puna host putanja)
+        safe_report_file = os.path.basename(slot["report_file"]) if slot["report_file"] else ""
+
+        item = {
+            "device_id": slot["device_id"],
+            "serial": slot["serial"],
+            "computer_name": slot["computer_name"],
+            "manufacturer": slot["manufacturer"],
+            "model": slot["model"],
+            "timestamp": float(slot["timestamp"] or 0.0),
+            "timestamp_iso": slot["timestamp_iso"],
+            "handover_status": handover_status,
+            "status_label": status_label,
+            "autopilot": ap_out,
+            "hwtest_summary": hwtest_summary,
+            "smart": smart_summary,
+            "warranty": warranty_summary,
+            "agy_count": int(agy_count),
+            "duration_sec": int(dur_sec),
+            "duration_formatted": dur_fmt,
+            "has_report": bool(slot["has_report"]),
+            "is_online": bool(slot["is_online"]),
+            "report_file": safe_report_file,
+        }
+        all_items.append(item)
+
+    # Najnoviji prvo
+    all_items.sort(key=lambda x: (x["timestamp"], x["device_id"]), reverse=True)
+
+    # 4. Pretraga (query)
+    if q_norm:
+        searched_items = [
+            it for it in all_items
+            if (
+                q_norm in str(it.get("serial") or "").lower()
+                or q_norm in str(it.get("computer_name") or "").lower()
+                or q_norm in str(it.get("model") or "").lower()
+                or q_norm in str(it.get("manufacturer") or "").lower()
+                or q_norm in str(it.get("device_id") or "").lower()
+            )
+        ]
+    else:
+        searched_items = all_items
+
+    def _matches_status(it: dict, flt: str) -> bool:
+        ho = str(it.get("handover_status") or "").upper()
+        lbl_l = str(it.get("status_label") or "").lower()
+        if flt in ("ready", "spremno"):
+            return ho == "READY"
+        if flt in ("warning", "upozorenje"):
+            return ho in ("READY_WITH_NOTE", "NEEDS_SERVICE") or lbl_l in ("upozorenje", "needs_attention")
+        if flt in ("fail", "kvar"):
+            return ho == "FAILED" or "kvar" in lbl_l
+        if flt == "agy":
+            return int(it.get("agy_count") or 0) > 0 or "agy" in lbl_l
+        if flt == "autopilot":
+            return _is_autopilot_flagged(it.get("autopilot"))
+        return True
+
+    counts = {
+        "all": len(searched_items),
+        "ready": sum(1 for it in searched_items if _matches_status(it, "ready")),
+        "warning": sum(1 for it in searched_items if _matches_status(it, "warning")),
+        "fail": sum(1 for it in searched_items if _matches_status(it, "fail")),
+        "agy": sum(1 for it in searched_items if _matches_status(it, "agy")),
+        "autopilot": sum(1 for it in searched_items if _matches_status(it, "autopilot")),
+    }
+
+    if sf_norm:
+        filtered = [it for it in searched_items if _matches_status(it, sf_norm)]
+    else:
+        filtered = searched_items
+
+    return {
+        "status": "ok",
+        "total": len(filtered),
+        "counts": counts,
+        "items": filtered[:eff_limit],
+    }
+
+

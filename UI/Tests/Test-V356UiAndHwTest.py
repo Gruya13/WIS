@@ -365,7 +365,7 @@ namespace WIS.UI
         }
 
         public void AddLog(string level, string tag, string message) { }
-        public void UpdateServiceHubConnection(string url, string version, bool connected) { }
+        public void UpdateServiceHubConnection(string url, string version, bool connected, string publicUrl = null) { }
         public void ApplyBenchmarkBaseline(BenchmarkBaseline baseline) { }
         public void ApplyFleetBenchmarkBaseline(BenchmarkBaseline baseline) { }
     }

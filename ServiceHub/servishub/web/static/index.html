@@ -1,524 +1,256 @@
 <!DOCTYPE html>
-<html lang="sr">
+<html lang="sr" data-theme="dark">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>WIS Service | ServisHub Centralni Sistem</title>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>⚡</text></svg>">
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2338BDF8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolygon points='13 2 3 14 12 14 11 22 21 10 12 10 13 2'/%3E%3C/svg%3E">
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('servisHubTheme');
+                if (saved === 'light' || saved === 'dark') {
+                    document.documentElement.setAttribute('data-theme', saved);
+                }
+                var q = String(location.search || '') + '&' + String(location.hash || '');
+                if (/(?:[?&#](?:device|serial|karton)=[^&#]+)/i.test(q)) {
+                    document.documentElement.setAttribute('data-deeplink-open', '1');
+                }
+            } catch (e) {}
+        })();
+    </script>
     <!-- __DASHBOARD_CSS__ -->
 </head>
 <body>
     <div class="app-layout">
-        <!-- =====================================================================
-             Collapsible Levi Sidebar (.sidebar)
-             ===================================================================== -->
-        <aside class="sidebar">
+        <!-- =================================================================
+             Desktop sklopivi levi sidebar
+             ================================================================= -->
+        <aside class="sidebar" id="app-sidebar" aria-label="Glavna navigacija">
             <div class="sidebar-header">
                 <div class="sidebar-brand">
-                    <span class="brand-icon">⚡</span>
-                    <div class="brand-info">
+                    <span class="brand-mark" data-icon="zap" data-icon-size="18" aria-hidden="true"></span>
+                    <div class="brand-meta">
                         <span class="brand-title">WIS Service</span>
                         <span class="brand-version">ServisHub v__WIS_VERSION__</span>
                     </div>
                 </div>
-                <button class="sidebar-toggle-btn" id="sidebar-toggle-btn" onclick="toggleSidebar()" title="Smanji / Proširi bočni meni">◀</button>
+                <button
+                    type="button"
+                    class="sidebar-toggle-btn"
+                    id="sidebar-toggle-btn"
+                    onclick="if(window.WIS&&WIS.toggleSidebar)WIS.toggleSidebar()"
+                    title="Smanji ili proširi bočni meni"
+                    aria-label="Smanji ili proširi bočni meni"
+                >
+                    <span data-icon="chevronLeft" data-icon-size="16" aria-hidden="true"></span>
+                </button>
             </div>
 
             <nav class="sidebar-nav">
-                <div class="nav-section-title">Glavna Navigacija</div>
-                <button class="nav-tab active" id="tab-btn-fleet" onclick="switchTab('fleet')">
-                    <span class="nav-tab-icon">🖥️</span>
-                    <span class="nav-tab-label">Radionička Flota & Telemetrija</span>
+                <div class="nav-section-title">Operacije</div>
+                <button type="button" class="nav-item active" id="nav-fleet" data-nav-section="fleet" onclick="if(window.switchSection)switchSection('fleet')" title="Flota">
+                    <span data-icon="fleet" data-icon-size="18" aria-hidden="true"></span>
+                    <span class="nav-label">Flota</span>
                 </button>
-                <button class="nav-tab" id="tab-btn-wis" onclick="switchTab('wis')">
-                    <span class="nav-tab-icon">💿</span>
-                    <span class="nav-tab-label">WIS Centar (ISO & USB Builder)</span>
+                <button type="button" class="nav-item" id="nav-records" data-nav-section="records" onclick="if(window.switchSection)switchSection('records')" title="Kartoni">
+                    <span data-icon="records" data-icon-size="18" aria-hidden="true"></span>
+                    <span class="nav-label">Kartoni</span>
                 </button>
-                <button class="nav-tab" id="tab-btn-updates" onclick="switchTab('updates')">
-                    <span class="nav-tab-icon">🔄</span>
-                    <span class="nav-tab-label">Windows 11 Zakrpe</span>
+                <button type="button" class="nav-item" id="nav-drivers" data-nav-section="drivers" onclick="if(window.switchSection)switchSection('drivers')" title="Drajveri">
+                    <span data-icon="drivers" data-icon-size="18" aria-hidden="true"></span>
+                    <span class="nav-label">Drajveri</span>
                 </button>
-
-                <div class="sidebar-subnav">
-                    <div class="nav-section-title">Brzi Filteri Flote</div>
-                    <button class="filter-chip active" id="filter-chip-all" onclick="setFleetFilter('all')">
-                        <span>🌐</span> <span class="nav-tab-label">Sve mašine</span>
-                    </button>
-                    <button class="filter-chip" id="filter-chip-active" onclick="setFleetFilter('active')">
-                        <span>⚡</span> <span class="nav-tab-label">Aktivne u radu</span>
-                    </button>
-                    <button class="filter-chip" id="filter-chip-done" onclick="setFleetFilter('done')">
-                        <span>✓</span> <span class="nav-tab-label">Završeni servisi</span>
-                    </button>
-                    <button class="filter-chip" id="filter-chip-agy" onclick="setFleetFilter('agy')">
-                        <span>🛠️</span> <span class="nav-tab-label">AGY Intervencije</span>
-                    </button>
-                </div>
+                <button type="button" class="nav-item" id="nav-updates" data-nav-section="updates" onclick="if(window.switchSection)switchSection('updates')" title="Zakrpe">
+                    <span data-icon="updates" data-icon-size="18" aria-hidden="true"></span>
+                    <span class="nav-label">Zakrpe</span>
+                </button>
+                <button type="button" class="nav-item" id="nav-wis" data-nav-section="wis" onclick="if(window.switchSection)switchSection('wis')" title="WIS Mediji">
+                    <span data-icon="media" data-icon-size="18" aria-hidden="true"></span>
+                    <span class="nav-label">WIS Mediji</span>
+                </button>
+                <button type="button" class="nav-item" id="nav-analytics" data-nav-section="analytics" onclick="if(window.switchSection)switchSection('analytics')" title="Analitika">
+                    <span data-icon="analytics" data-icon-size="18" aria-hidden="true"></span>
+                    <span class="nav-label">Analitika</span>
+                </button>
             </nav>
 
-            <div class="sidebar-bottom">
-                <div class="server-status-panel">
-                    <div class="server-status-header">
-                        <span class="pulse-dot" id="stat-server-pulse"></span>
-                        <span class="nav-tab-label">Server Status: Online</span>
+            <div class="sidebar-footer">
+                <div class="sidebar-footer-card">
+                    <div class="sidebar-status-row">
+                        <span class="sidebar-status-title">
+                            <span class="pulse-dot" id="sidebar-server-pulse"></span>
+                            <span>Server Online</span>
+                        </span>
+                        <span class="badge badge-neutral mono">v__WIS_VERSION__</span>
                     </div>
-                    <div class="server-status-body">
-                        <div class="server-metric-row">
-                            <span>Uptime:</span>
-                            <span class="server-metric-val" id="stat-uptime">99.98%</span>
-                        </div>
-                        <div class="server-metric-row">
-                            <span>TrueNAS Keš:</span>
-                            <span class="server-metric-val" style="color:var(--success);">Aktivan (10 GbE)</span>
-                        </div>
-                        <div class="server-metric-row">
-                            <span>Skladište:</span>
-                            <span class="server-metric-val" title="/home/gru/Storage">ZFS Pool</span>
-                        </div>
-                        <div class="server-metric-row">
-                            <span>UDP Broadcast:</span>
-                            <span class="server-metric-val">Port 8888</span>
-                        </div>
+                    <div class="sidebar-status-row">
+                        <span>Skladište</span>
+                        <span class="mono" id="sidebar-storage-label">ZFS LAN</span>
+                    </div>
+                    <div class="sidebar-status-row">
+                        <span>Discovery</span>
+                        <span class="mono" id="sidebar-udp-label">UDP 8888</span>
                     </div>
                 </div>
             </div>
         </aside>
 
-        <!-- =====================================================================
-             Glavno Radno Područje (.main-wrapper)
-             ===================================================================== -->
+        <!-- =================================================================
+             Glavni omotač sadržaja
+             ================================================================= -->
         <div class="main-wrapper">
-            <header class="main-header">
-                <div class="header-title">
-                    <span class="pulse-dot"></span>
-                    <h1>WIS Service Centralni Servisni Hub</h1>
-                    <span class="header-badge">ServisHub v__WIS_VERSION__</span>
+            <header class="topbar">
+                <div class="topbar-left">
+                    <h1 class="topbar-title" id="topbar-section-title">Flota</h1>
+                    <div class="topbar-sub" id="topbar-section-sub">Aktivne radne stanice, telemetrija i brzi nadzor servisa</div>
                 </div>
-                <div class="fleet-stats">
-                    <div class="stat-item">Ukupno mašina: <span class="stat-val" id="stat-total">0</span></div>
-                    <div class="stat-item">Aktivno u radu: <span class="stat-val" id="stat-active" style="color:var(--green)">0</span></div>
-                    <div class="stat-item">Završeno: <span class="stat-val" id="stat-done" style="color:var(--cyan)">0</span></div>
-                    <div class="stat-item stat-clock">
-                        <span>⏱️ LAN Sat:</span>
+                <div class="topbar-actions">
+                    <div class="topbar-clock" title="Lokalno LAN vreme">
+                        <span data-icon="clock" data-icon-size="14" aria-hidden="true"></span>
                         <span id="clock-display">--:--:--</span>
                     </div>
+                    <button
+                        type="button"
+                        class="btn btn-secondary btn-icon"
+                        id="btn-theme-toggle"
+                        onclick="if(window.WIS&&WIS.toggleTheme)WIS.toggleTheme()"
+                        title="Promeni temu (Tamna / Svetla)"
+                        aria-label="Promeni temu"
+                    >
+                        <span data-icon="sun" data-icon-size="16" aria-hidden="true"></span>
+                    </button>
+                    <button
+                        type="button"
+                        class="btn btn-secondary btn-admin-session"
+                        id="btn-admin-session"
+                        onclick="if(window.WIS&&WIS.openAdminModal)WIS.openAdminModal({manual:true})"
+                        title="Admin sesija i token"
+                    >
+                        <span id="admin-session-icon" data-icon="lock" data-icon-size="15" aria-hidden="true"></span>
+                        <span class="admin-label-text" id="admin-session-label">Admin sesija</span>
+                    </button>
                 </div>
             </header>
 
-            <!-- IMP-36: Uočljiv LOW_DISK_WARNING / CRITICAL_DISK_WARNING Alert Banner (< 10 GB / < 5 GB) -->
-            <div id="low-disk-warning-banner" class="low-disk-alert-banner" style="display:none; margin: 12px 24px 0 24px; padding: 12px 18px; border-radius: var(--radius-sm); border: 1px solid #ef4444; background: rgba(239, 68, 68, 0.14); color: #fecaca; font-size: 0.88rem; align-items: center; justify-content: space-between; gap: 14px;">
-                <div style="display:flex; align-items:center; gap:10px;">
-                    <span id="low-disk-warning-icon" style="font-size:1.25rem;">🚨</span>
-                    <div>
-                        <strong id="low-disk-warning-badge" style="color:#fff; letter-spacing:0.03em;">LOW_DISK_WARNING</strong>
-                        <span id="low-disk-warning-text" style="margin-left:8px;">Slobodan prostor na NAS skladištu je kritično nizak (&lt; 10 GB / &lt; 5 GB).</span>
+            <!-- Globalni alert baner za kritično nizak prostor na disku -->
+            <div id="low-disk-warning-banner" class="low-disk-alert-banner" role="alert">
+                <div class="low-disk-alert-main">
+                    <span id="low-disk-warning-icon" class="low-disk-alert-icon" data-icon="alert" data-icon-size="20" aria-hidden="true"></span>
+                    <div class="low-disk-alert-copy">
+                        <strong id="low-disk-warning-badge">LOW_DISK_WARNING</strong>
+                        <span id="low-disk-warning-text">Slobodan prostor na skladištu je nizak.</span>
                     </div>
                 </div>
-                <span id="low-disk-warning-stats" class="header-badge" style="border-color:#ef4444; color:#fca5a5; font-family:var(--font-mono); white-space:nowrap;">0.00 GB slobodno</span>
+                <span id="low-disk-warning-stats" class="badge badge-danger mono">0.00 GB slobodno</span>
             </div>
 
-            <main>
-                <!-- TAB 1: Radionička Flota & Telemetrija (Hibridni Cockpit) -->
-                <section id="tab-fleet" class="tab-content active">
-                    <div class="cockpit-layout">
-                        <!-- Leva polovina: Lista i tabela mašina sa statusima -->
-                        <div class="cockpit-fleet-column">
-                            <div class="column-header">
-                                <div class="column-title">
-                                    <span>🖥️</span>
-                                    <h3>Radne Stanice na Stolu</h3>
-                                    <span class="header-badge" id="fleet-count-badge">0 računara</span>
-                                </div>
-                                <div class="fleet-search-box">
-                                    <input type="text" id="fleet-search-input" class="search-input" placeholder="🔍 Pretraži mašinu, IP, S/N..." oninput="filterFleetCards()">
-                                </div>
-                            </div>
-                            <div class="fleet-grid" id="fleet-grid">
-                                <div class="empty-fleet">
-                                    <h2>Čekam povezivanje klijentskih računara...</h2>
-                                    <p>Čim se na nekom klijentu u servisu pokrene instalacija i uspostavi mreža, ovde će se pojaviti kartica uređaja.</p>
-                                </div>
-                            </div>
-                        </div>
+            <main class="app-main">
+                <!-- 1. SEKCIJA: Flota -->
+                <section id="sec-fleet" class="app-section active" aria-label="Radionička flota">
+                    <div id="fleet-kpis" class="kpi-grid"></div>
 
-                        <!-- Desna polovina: Detaljni Cockpit sa 1 Hz ogledalom ekrana -->
-                        <div class="cockpit-monitor-column" id="cockpit-detail-pane">
-                            <!-- Inicijalni Cockpit Standby -->
-                            <div class="cockpit-card">
-                                <div class="cockpit-view-header">
-                                    <div class="cockpit-title-group">
-                                        <h2><span>⚡</span> Radionički Telemetry Cockpit</h2>
-                                        <div class="cockpit-title-sub">Izaberite radnu stanicu sa leve liste za 1 Hz praćenje ekrana i hardvera</div>
-                                    </div>
-                                    <span class="header-badge" style="color:var(--accent); border-color:var(--accent);">Standby Režim</span>
-                                </div>
-                                <div class="screen-mirror-frame">
-                                    <div class="screen-mirror-topbar">
-                                        <span><span class="pulse-dot"></span> 1 Hz OGLEDALO EKRANA RADNE STANICE</span>
-                                        <span>1920x1080 @ 60Hz Mirrored</span>
-                                    </div>
-                                    <div class="screen-mirror-viewport">
-                                        <div class="mirror-standby-container">
-                                            <div class="mirror-content-top">
-                                                <span style="color:var(--accent); font-weight:700;">[WIS SERVICE COCKPIT]</span>
-                                                <span style="color:var(--success);">UDP DISCOVERY AKTIVAN (PORT 8888)</span>
-                                            </div>
-                                            <div class="mirror-content-mid" style="text-align:center;">
-                                                <div style="font-size:1.1rem; color:#fff; font-weight:700;">Čekam heartbeat klijenta...</div>
-                                                <div style="font-size:0.75rem; color:var(--text-muted);">Kada računar pošalje telemetriju, ovde se aktivira 1 Hz ogledalo ekrana i dijagnostika u realnom vremenu.</div>
-                                            </div>
-                                            <div class="mirror-content-bottom">
-                                                <span>LAN: 10 GbE TrueNAS ZFS Keš Spreman</span>
-                                                <span id="mirror-standby-time">1 Hz SYNC</span>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
+                    <div class="section-toolbar">
+                        <div class="toolbar-group" style="flex:1; min-width:220px;">
+                            <label class="search-box" aria-label="Pretraži flotu">
+                                <span class="search-box-icon" data-icon="search" data-icon-size="15" aria-hidden="true"></span>
+                                <input type="search" id="fleet-search-input" class="input" placeholder="Pretraži računar, model, S/N ili IP...">
+                            </label>
+                            <div id="fleet-filters" class="filter-chips" role="group" aria-label="Filteri flote"></div>
+                        </div>
+                        <div class="toolbar-group">
+                            <label class="checkbox-row" for="fleet-select-all" title="Izaberi sve vidljive uređaje">
+                                <input type="checkbox" id="fleet-select-all">
+                                <span>Sve</span>
+                            </label>
+                            <div id="fleet-view-toggle" class="view-toggle" role="group" aria-label="Način prikaza">
+                                <button type="button" class="view-toggle-btn active" data-view="table" title="Tabelarni prikaz" aria-label="Tabelarni prikaz">
+                                    <span data-icon="table" data-icon-size="15" aria-hidden="true"></span>
+                                </button>
+                                <button type="button" class="view-toggle-btn" data-view="grid" title="Kartični prikaz" aria-label="Kartični prikaz">
+                                    <span data-icon="grid" data-icon-size="15" aria-hidden="true"></span>
+                                </button>
                             </div>
                         </div>
+                    </div>
+
+                    <div id="fleet-bulk-bar" class="bulk-bar hidden" role="region" aria-label="Masovne akcije"></div>
+                    <div id="fleet-container"></div>
+                </section>
+
+                <!-- 2. SEKCIJA: Arhiva Kartona -->
+                <section id="sec-records" class="app-section" aria-label="Arhiva servisnih kartona">
+                    <div class="section-toolbar">
+                        <div class="toolbar-group" style="flex:1; min-width:220px;">
+                            <label class="search-box" aria-label="Pretraži kartone">
+                                <span class="search-box-icon" data-icon="search" data-icon-size="15" aria-hidden="true"></span>
+                                <input type="search" id="records-search-input" class="input" placeholder="Pretraži S/N, model, proizvođača ili ime...">
+                            </label>
+                            <div id="records-filters" class="filter-chips" role="group" aria-label="Filteri kartona"></div>
+                        </div>
+                        <div class="toolbar-group">
+                            <button type="button" class="btn btn-secondary" id="records-refresh-btn">
+                                <span data-icon="refresh" data-icon-size="15" aria-hidden="true"></span>
+                                <span>Osveži</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="records-container"></div>
+                </section>
+
+                <!-- 3. SEKCIJA: Drajveri -->
+                <section id="sec-drivers" class="app-section" aria-label="Driver Pool, profili i prediktivni keš">
+                    <div id="drivers-subtabs" class="subtabs" role="tablist" aria-label="Podsekcije drajvera">
+                        <button type="button" class="subtab-btn active" role="tab" aria-selected="true" data-driver-tab="pool">
+                            <span data-icon="layers" data-icon-size="15" aria-hidden="true"></span>
+                            <span>Driver Pool</span>
+                        </button>
+                        <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-driver-tab="profiles">
+                            <span data-icon="cpu" data-icon-size="15" aria-hidden="true"></span>
+                            <span>Profili Modela</span>
+                        </button>
+                        <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-driver-tab="predictive">
+                            <span data-icon="shield" data-icon-size="15" aria-hidden="true"></span>
+                            <span>Prediktivni Keš</span>
+                        </button>
+                    </div>
+
+                    <div id="drivers-pane-pool" class="subtab-pane active" role="tabpanel"></div>
+                    <div id="drivers-pane-profiles" class="subtab-pane" role="tabpanel"></div>
+                    <div id="drivers-pane-predictive" class="subtab-pane" role="tabpanel"></div>
+                </section>
+
+                <!-- 4. SEKCIJA: Zakrpe -->
+                <section id="sec-updates" class="app-section" aria-label="Windows 11 zakrpe">
+                    <div id="updates-kpis" class="kpi-grid"></div>
+                    <div id="updates-controls"></div>
+
+                    <div class="section-toolbar">
+                        <label class="search-box" aria-label="Pretraži zakrpe">
+                            <span class="search-box-icon" data-icon="search" data-icon-size="15" aria-hidden="true"></span>
+                            <input type="search" id="updates-search-input" class="input" placeholder="Pretraži KB broj ili naziv paketa...">
+                        </label>
+                    </div>
+
+                    <div id="updates-container"></div>
+                </section>
+
+                <!-- 5. SEKCIJA: WIS Mediji -->
+                <section id="sec-wis" class="app-section" aria-label="WIS ISO, Payload i USB Builder">
+                    <div class="wis-grid">
+                        <div id="wis-iso-card" class="panel"></div>
+                        <div id="wis-payload-card" class="panel"></div>
+                        <div id="wis-usb-builder-card" class="panel"></div>
                     </div>
                 </section>
 
-                <!-- TAB 2: WIS Centar (ISO & USB Builder) -->
-                <section id="tab-wis" class="tab-content">
-                    <div class="panel-grid-2">
-                        <!-- Panel A: WIS ISO -->
-                        <div class="panel-card">
-                            <div class="panel-header">
-                                <div class="panel-title">
-                                    <span>💿</span> WIS Master ISO Slika
-                                </div>
-                                <span id="wis-iso-status-badge" class="header-badge">Provera...</span>
-                            </div>
-                            <div class="panel-body">
-                                <div style="background:#090e17; border:1px solid var(--border); border-radius:var(--radius-sm); padding:16px; display:flex; flex-direction:column; gap:10px; font-family:var(--font-mono); font-size:0.82rem;">
-                                    <div><strong>📦 Naziv datoteke:</strong> <span id="wis-iso-filename" style="color:#fff;">Učitavam...</span></div>
-                                    <div><strong>🏷️ Verzija:</strong> <span id="wis-iso-version" style="color:var(--accent); font-weight:700;">-</span></div>
-                                    <div><strong>📊 Veličina:</strong> <span id="wis-iso-size" style="color:#fff;">-</span></div>
-                                    <div><strong>📅 Ažurirano:</strong> <span id="wis-iso-modified" style="color:var(--text-muted);">-</span></div>
-                                    <div style="word-break:break-all;"><strong>🔐 SHA-256 Heš:</strong> <span id="wis-iso-sha256" style="color:#a78bfa; font-size:0.78rem;">-</span></div>
-                                    <div style="word-break:break-all; font-size:0.75rem; color:var(--text-muted);"><strong>📁 Putanja:</strong> <span id="wis-iso-path">-</span></div>
-                                </div>
-                                <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:auto;">
-                                    <a id="btn-download-iso" href="/api/wis/iso/download" class="btn-primary" style="display:inline-flex;">
-                                        <span>⬇️</span> Preuzmi WIS ISO
-                                    </a>
-                                    <button class="btn-refresh" onclick="loadWisIsoInfo()">
-                                        <span>🔄</span> Osveži ISO Info
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Panel B: UEFI USB Builder -->
-                        <div class="panel-card">
-                            <div class="panel-header">
-                                <div class="panel-title">
-                                    <span>⚡</span> Interaktivni UEFI USB Builder
-                                </div>
-                                <span class="header-badge" style="color:var(--magenta); border-color:var(--magenta);">Dual-Part (FAT32+NTFS)</span>
-                            </div>
-                            <div class="panel-body">
-                                <div class="form-group">
-                                    <label class="form-label" for="wis-usb-select">
-                                        <span>Izaberite prenosivi USB disk:</span>
-                                        <button class="btn-refresh" style="padding:2px 8px; font-size:0.72rem;" onclick="loadWisUsbList()" title="Skeniraj ponovo">🔄 Osveži Diskove</button>
-                                    </label>
-                                    <div class="select-row">
-                                        <select id="wis-usb-select" class="usb-select" onchange="validateUsbForm()">
-                                            <option value="">-- Tražim priključene USB diskove... --</option>
-                                        </select>
-                                    </div>
-                                </div>
-
-                                <div class="safety-warning-box">
-                                    <span style="font-size:1.3rem;">⚠️</span>
-                                    <div>
-                                        <strong>SIGURNOSNA ZAŠTITA PODATAKA:</strong>
-                                        Izabrani USB disk biće u potpunosti obrisan i formatiran u GPT layout sa UEFI boot podrškom. Sistemski i ZFS diskovi su automatski blokirani.
-                                    </div>
-                                </div>
-
-                                <label class="checkbox-container">
-                                    <input type="checkbox" id="wis-confirm-wipe" onchange="validateUsbForm()">
-                                    <span class="checkbox-label">Potvrđujem brisanje svih podataka sa izabranog USB diska</span>
-                                </label>
-
-                                <div>
-                                    <button id="btn-burn-usb" class="btn-burn" style="width:100%;" disabled onclick="startUsbBurn()">
-                                        <span>⚡</span> Kreiraj Butabilni USB
-                                    </button>
-                                </div>
-
-                                <!-- Progress Box za kreiranje USB-a -->
-                                <div id="wis-burn-progress-box" class="burn-progress-box" style="display:none;">
-                                    <div class="burn-header">
-                                        <span><strong>Status narezivanja:</strong> <span id="wis-burn-phase" style="color:var(--accent); font-weight:700;">Inicijalizacija</span></span>
-                                        <span id="wis-burn-pct" style="font-weight:700; color:#fff; font-family:var(--font-mono);">0%</span>
-                                    </div>
-                                    <div class="burn-bar-bg">
-                                        <div id="wis-burn-bar-fill" class="burn-bar-fill" style="width:0%"></div>
-                                    </div>
-                                    <div id="wis-burn-message" class="burn-log-text">Priprema procesa...</div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Panel C: WIS Benchmark Analitika -->
-                    <div id="wis-benchmark-panel" class="panel-card" style="margin-top: 24px;">
-                        <div class="panel-header">
-                            <div class="panel-title">
-                                <span>📊</span> WIS Benchmark Analitika Flote
-                            </div>
-                            <div style="display:flex; gap:10px; align-items:center;">
-                                <span id="bm-bottleneck-badge" class="header-badge" style="color:var(--warning); border-color:var(--warning);">Usko grlo: N/A</span>
-                                <button class="btn-refresh" onclick="loadBenchmarkSummary()">🔄 Osveži Benchmark</button>
-                            </div>
-                        </div>
-                        <div class="panel-body">
-                            <div class="stat-overview-grid" style="margin-bottom: 6px;">
-                                <div class="stat-card-box">
-                                    <div class="stat-card-label">First-Pass Success Rate</div>
-                                    <div class="stat-card-value" id="bm-success-rate" style="color:var(--green);">0%</div>
-                                    <div class="stat-card-sub" id="bm-install-counts">0 / 0 uspešnih</div>
-                                </div>
-                                <div class="stat-card-box">
-                                    <div class="stat-card-label">Cache Hit Ratio</div>
-                                    <div class="stat-card-value" id="bm-cache-hit-ratio" style="color:var(--accent);">0%</div>
-                                    <div class="stat-card-sub" id="bm-cache-saved">Ušteđeno 0 MB WAN</div>
-                                </div>
-                                <div class="stat-card-box">
-                                    <div class="stat-card-label">LAN Throughput (Prosek)</div>
-                                    <div class="stat-card-value" id="bm-lan-throughput" style="color:var(--cyan);">0 Mbps</div>
-                                    <div class="stat-card-sub" id="bm-wan-throughput">WAN: 0 Mbps</div>
-                                </div>
-                                <div class="stat-card-box">
-                                    <div class="stat-card-label">Prosečno Vreme (P50 / P90)</div>
-                                    <div class="stat-card-value" id="bm-avg-duration">0s</div>
-                                    <div class="stat-card-sub" id="bm-percentiles">P50: 0s | P90: 0s</div>
-                                </div>
-                            </div>
-                            <div id="bm-phases-grid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px;">
-                                <div class="gauge-card"><div class="gauge-header">Phase1</div><div class="gauge-value">-</div></div>
-                                <div class="gauge-card"><div class="gauge-header">Phase2</div><div class="gauge-value">-</div></div>
-                                <div class="gauge-card"><div class="gauge-header">Phase3</div><div class="gauge-value">-</div></div>
-                                <div class="gauge-card"><div class="gauge-header">Phase4</div><div class="gauge-value">-</div></div>
-                                <div class="gauge-card"><div class="gauge-header">Phase5</div><div class="gauge-value">-</div></div>
-                                <div class="gauge-card"><div class="gauge-header">Phase6</div><div class="gauge-value">-</div></div>
-                            </div>
-                        </div>
-                    </div>
-                </section>
-
-                <!-- TAB 3: Windows 11 Zakrpe -->
-                <section id="tab-updates" class="tab-content">
-                    <div class="stat-overview-grid">
-                        <div class="stat-card-box">
-                            <div class="stat-card-label">
-                                <span>Status Keša</span>
-                                <span id="updates-zfs-badge" class="header-badge" style="color:var(--green); border-color:var(--green);">⚡ ZFS Keš Aktivan</span>
-                            </div>
-                            <div class="stat-card-value" id="updates-status-text" style="color:var(--green);">Dostupno</div>
-                            <div class="stat-card-sub" id="updates-directory-text">/home/gru/Storage/Updates/Win11</div>
-                        </div>
-                        <div class="stat-card-box">
-                            <div class="stat-card-label">Ukupno Paketa</div>
-                            <div class="stat-card-value" id="updates-total-count">0</div>
-                            <div class="stat-card-sub">.msu i .cab offline paketi</div>
-                        </div>
-                        <div class="stat-card-box">
-                            <div class="stat-card-label">Ukupna Veličina</div>
-                            <div class="stat-card-value" id="updates-total-size">0 MB</div>
-                            <div class="stat-card-sub">Optimizovano za lokalnu mrežu</div>
-                        </div>
-                        <div class="stat-card-box">
-                            <div class="stat-card-label">Prepoznati KB Brojevi</div>
-                            <div id="updates-kb-list" style="display:flex; gap:6px; flex-wrap:wrap; margin-top:4px;">
-                                <span style="color:var(--text-muted); font-size:0.8rem;">Nema paketa</span>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="table-container">
-                        <div class="table-toolbar">
-                            <div style="display:flex; align-items:center; gap:10px;">
-                                <strong style="color:#fff; font-size:0.95rem;">📦 Skladište Offline Zakrpi</strong>
-                                <span id="updates-table-count" class="header-badge">0 paketa</span>
-                            </div>
-                            <div style="display:flex; gap:10px; align-items:center;">
-                                <input type="text" id="updates-search" class="search-input" placeholder="Pretraži KB ili naziv paketa..." oninput="filterUpdatesTable()">
-                                <button class="btn-refresh" onclick="loadUpdatesStatus()">🔄 Osveži</button>
-                            </div>
-                        </div>
-                        <table class="data-table">
-                            <thead>
-                                <tr>
-                                    <th style="width:70px;">Tip</th>
-                                    <th style="width:130px;">KB Broj</th>
-                                    <th>Naziv Datoteke</th>
-                                    <th style="width:110px;">Veličina</th>
-                                    <th style="width:170px;">Datum Izmene</th>
-                                </tr>
-                            </thead>
-                            <tbody id="updates-table-body">
-                                <tr>
-                                    <td colspan="5" style="text-align:center; padding:30px; color:var(--text-muted);">Učitavanje liste zakrpi...</td>
-                                </tr>
-                            </tbody>
-                        </table>
-                    </div>
-
-                    <!-- Predictive Cache (Pre-Arrival Najava Uređaja & Model DNA) -->
-                    <div id="predictive-prewarm-panel" class="panel-card" style="margin-top: 24px;">
-                        <div class="panel-header">
-                            <div class="panel-title">
-                                <span>🧠</span> Predictive Cache — Pre-Arrival Najava Uređaja & Model DNA
-                            </div>
-                            <button class="btn-refresh" onclick="loadPredictiveStatus()">🔄 Osveži Status</button>
-                        </div>
-                        <div class="panel-body">
-                            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; align-items: end;">
-                                <div class="form-group">
-                                    <label class="form-label" for="pw-manufacturer">Proizvođač</label>
-                                    <input type="text" id="pw-manufacturer" class="search-input" style="min-width:0;" placeholder="HP / Lenovo / Dell">
-                                </div>
-                                <div class="form-group">
-                                    <label class="form-label" for="pw-model">Model računara</label>
-                                    <input type="text" id="pw-model" class="search-input" style="min-width:0;" placeholder="npr. ThinkPad T14 Gen 3">
-                                </div>
-                                <div class="form-group">
-                                    <label class="form-label" for="pw-serial">Serijski broj (S/N)</label>
-                                    <input type="text" id="pw-serial" class="search-input" style="min-width:0;" placeholder="npr. 5CD1234ABC">
-                                </div>
-                                <div class="form-group">
-                                    <label class="form-label" for="pw-os-build">Ciljni Win11 Build</label>
-                                    <select id="pw-os-build" class="usb-select">
-                                        <option value="24H2">24H2 (26100)</option>
-                                        <option value="25H2">25H2 (26200)</option>
-                                        <option value="23H2">23H2 (22631)</option>
-                                    </select>
-                                </div>
-                                <div>
-                                    <button id="btn-predictive-prewarm" class="btn-primary" style="width:100%; justify-content:center;" onclick="runPredictivePrewarm()">
-                                        <span>⚡</span> Pripremi Keš Unapred
-                                    </button>
-                                </div>
-                            </div>
-                            <div id="pw-result-box" class="burn-log-text" style="display:none;"></div>
-                            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px;">
-                                <div class="table-container">
-                                    <div class="table-toolbar">
-                                        <strong style="color:#fff; font-size:0.86rem;">🧬 Naučeni Model DNA Profili</strong>
-                                        <span id="pw-models-count" class="header-badge">0 modela</span>
-                                    </div>
-                                    <table class="data-table">
-                                        <thead>
-                                            <tr><th>Model</th><th>HWID otisak</th><th>OS Build</th></tr>
-                                        </thead>
-                                        <tbody id="pw-dna-models-body">
-                                            <tr><td colspan="3" style="text-align:center; color:var(--text-muted);">Nema naučenih modela.</td></tr>
-                                        </tbody>
-                                    </table>
-                                </div>
-                                <div class="table-container">
-                                    <div class="table-toolbar">
-                                        <strong style="color:#fff; font-size:0.86rem;">📥 Pre-Arrival Pre-Warm Zadaci</strong>
-                                        <span id="pw-jobs-count" class="header-badge">0 zadataka</span>
-                                    </div>
-                                    <table class="data-table">
-                                        <thead>
-                                            <tr><th>Uređaj</th><th>Spremnost</th><th>Drajveri / Zakrpe</th></tr>
-                                        </thead>
-                                        <tbody id="pw-jobs-body">
-                                            <tr><td colspan="3" style="text-align:center; color:var(--text-muted);">Nema pokrenutih zadataka.</td></tr>
-                                        </tbody>
-                                    </table>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Jedinstveni Driver Pool & OEM Enterprise Katalozi -->
-                    <div id="driver-pool-panel" class="panel-card" style="margin-top: 24px;">
-                        <div class="panel-header">
-                            <div class="panel-title">
-                                <span>🧬</span> Jedinstveni Driver Pool &amp; OEM Enterprise Katalozi
-                            </div>
-                            <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                                <button class="btn-refresh" onclick="loadDriverPoolStats()">🔄 Osveži Pool</button>
-                                <button class="btn-refresh" onclick="syncOemCatalogs()">🌐 Sinhronizuj OEM Kataloge</button>
-                                <button class="btn-refresh" onclick="migrateLegacyToPool()">📦 Migriraj Postojeće Arhive</button>
-                                <button class="btn-refresh" onclick="pruneDriverPool()">🧹 Prune Zastarelih</button>
-                            </div>
-                        </div>
-                        <div class="panel-body">
-                            <div class="stat-overview-grid" style="margin-bottom: 14px;">
-                                <div class="stat-card-box">
-                                    <div class="stat-card-label">Jedinstveni Drajver Paketi</div>
-                                    <div class="stat-card-value" id="dp-unique-packages" style="color:var(--accent);">0</div>
-                                    <div class="stat-card-sub" id="dp-pool-size">0 MB na disku</div>
-                                </div>
-                                <div class="stat-card-box">
-                                    <div class="stat-card-label">Pokriveni Modeli</div>
-                                    <div class="stat-card-value" id="dp-models-count" style="color:var(--green);">0</div>
-                                    <div class="stat-card-sub" id="dp-hwids-count">0 HWID pobednika</div>
-                                </div>
-                                <div class="stat-card-box">
-                                    <div class="stat-card-label">Ušteda Deduplikacijom</div>
-                                    <div class="stat-card-value" id="dp-dedup-saved" style="color:var(--cyan);">0 MB</div>
-                                    <div class="stat-card-sub" id="dp-dedup-hits">0 CAS pogodaka | 0 starijih preskočeno</div>
-                                </div>
-                                <div class="stat-card-box">
-                                    <div class="stat-card-label">OEM Katalozi</div>
-                                    <div id="dp-catalogs-status" style="font-size:0.78rem; color:var(--text-muted); margin-top:6px;">Provera...</div>
-                                </div>
-                            </div>
-
-                            <div style="display:grid; grid-template-columns: minmax(160px, 220px) 1fr auto; gap: 12px; align-items: end; margin-bottom: 12px;">
-                                <div class="form-group">
-                                    <label class="form-label" for="dp-oem-vendor">OEM Proizvođač</label>
-                                    <select id="dp-oem-vendor" class="usb-select">
-                                        <option value="HP">HP (SoftPaq Katalog)</option>
-                                        <option value="Dell">Dell (Command | Deploy)</option>
-                                        <option value="Lenovo">Lenovo (CDRT SCCM)</option>
-                                    </select>
-                                </div>
-                                <div class="form-group">
-                                    <label class="form-label" for="dp-oem-model">Model ili MTM uređaja</label>
-                                    <input type="text" id="dp-oem-model" class="search-input" style="min-width:0;" placeholder="npr. EliteBook 840 G8, Latitude 5420, ThinkPad T14 Gen 3">
-                                </div>
-                                <div>
-                                    <button id="btn-dp-ingest-oem" class="btn-primary" onclick="ingestOemPackToPool()">
-                                        <span>⬇️</span> Preuzmi OEM Pack u Pool
-                                    </button>
-                                </div>
-                            </div>
-
-                            <div id="dp-action-result" class="burn-log-text" style="display:none; margin-bottom: 12px;"></div>
-
-                            <div class="table-container">
-                                <div class="table-toolbar">
-                                    <strong style="color:#fff; font-size:0.86rem;">📋 Model Manifesti u Driver Pool-u</strong>
-                                    <span id="dp-manifests-count" class="header-badge">0 modela</span>
-                                </div>
-                                <table class="data-table">
-                                    <thead>
-                                        <tr>
-                                            <th>Model</th>
-                                            <th>Proizvođač</th>
-                                            <th>Paketa</th>
-                                            <th>Izvori</th>
-                                            <th>Veličina</th>
-                                            <th>Ažurirano</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody id="dp-manifests-body">
-                                        <tr><td colspan="6" style="text-align:center; color:var(--text-muted);">Nema manifesta u Driver Pool-u.</td></tr>
-                                    </tbody>
-                                </table>
-                            </div>
-                        </div>
+                <!-- 6. SEKCIJA: Analitika -->
+                <section id="sec-analytics" class="app-section" aria-label="Benchmark analitika i zdravlje servera">
+                    <div class="analytics-stack">
+                        <div id="analytics-benchmark-section"></div>
+                        <div id="analytics-vitals-section"></div>
+                        <div id="analytics-users-section"></div>
                     </div>
                 </section>
             </main>
@@ -526,153 +258,200 @@
     </div>
 
     <!-- =====================================================================
-         Modali
+         Donja mobilna navigacija (< 900px)
          ===================================================================== -->
-    <!-- Modal 1: Live Log Terminal -->
-    <div class="modal-overlay" id="log-modal">
-        <div class="modal-box">
-            <div class="modal-header">
-                <div class="modal-title">
-                    <span>📟 Live Log Terminal:</span>
-                    <span id="modal-client-name" style="color:#fff;">DESKTOP</span>
-                    <span class="header-badge" id="modal-phase-badge">Faza 2</span>
-                </div>
-                <div style="display:flex; gap:10px; align-items:center;">
-                    <button class="btn-log" id="btn-download-log" style="display:inline-flex;">Preuzmi Log</button>
-                    <button class="modal-close" onclick="closeLogModal()">&times;</button>
-                </div>
-            </div>
-            <div class="terminal-container" id="terminal-content">
-                <div class="log-line DEBUG">Povezivanje na live stream loga...</div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Modal 2: Servisni Karton -->
-    <div class="modal-overlay" id="report-modal">
-        <div class="modal-box">
-            <div class="modal-header">
-                <div class="modal-title">
-                    <span>📋 Servisni Karton:</span>
-                    <span id="report-client-name" style="color:#fff;">DESKTOP</span>
-                    <span class="header-badge" id="report-duration-badge" style="color:var(--green); border-color:var(--green);">Završeno</span>
-                </div>
-                <div style="display:flex; gap:10px; align-items:center;">
-                    <button class="btn-report" id="btn-download-report">Preuzmi JSON</button>
-                    <button class="modal-close" onclick="closeReportModal()">&times;</button>
-                </div>
-            </div>
-            <div class="terminal-container" id="report-modal-content" style="padding: 20px; overflow-y: auto;">
-                <div class="log-line DEBUG">Učitavanje servisnog kartona...</div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Modal 3: Servisna Istorija i Dnevnik -->
-    <div class="modal-overlay" id="history-modal">
-        <div class="modal-box">
-            <div class="modal-header">
-                <div class="modal-title">
-                    <span>📜 Servisna Istorija & Dnevnik:</span>
-                    <span id="history-client-name" style="color:#fff;">UREĐAJ</span>
-                    <span class="header-badge" id="history-total-badge" style="color:var(--purple); border-color:var(--purple);">0 Intervencija</span>
-                </div>
-                <button class="modal-close" onclick="closeHistoryModal()">&times;</button>
-            </div>
-            <div class="terminal-container" id="history-modal-content" style="padding: 20px; overflow-y: auto;">
-                <div class="log-line DEBUG">Učitavanje servisne istorije...</div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Modal 4: Potvrda Daljinske Komande (Remote BIOS Reboot) -->
-    <div class="modal-overlay" id="command-confirm-modal">
-        <div class="modal-box" style="max-width: 520px; height: auto; max-height: 90vh;">
-            <div class="modal-header">
-                <div class="modal-title" style="color:var(--warning);">
-                    <span>⚡</span> Potvrda Daljinske Komande
-                </div>
-                <button class="modal-close" onclick="closeCommandConfirmModal()">&times;</button>
-            </div>
-            <div style="padding: 24px; display: flex; flex-direction: column; gap: 16px;">
-                <div id="command-confirm-message" style="font-size: 0.95rem; line-height: 1.5; color: var(--text-primary);">
-                    Da li ste sigurni da želite da pošaljete komandu na radnu stanicu?
-                </div>
-                <div style="font-size: 0.8rem; color: var(--text-muted); background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.25); border-radius: var(--radius-sm); padding: 10px 14px; display: flex; align-items: center; gap: 8px;">
-                    <span>⚠️</span> Radna stanica će preuzeti i primeniti zadatu komandu pri sledećem heartbeat kontaktu sa serverom.
-                </div>
-                <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 8px;">
-                    <button class="btn-cockpit btn-secondary" onclick="closeCommandConfirmModal()" style="padding: 8px 16px; font-size: 0.85rem;">
-                        Odustani
-                    </button>
-                    <button id="btn-confirm-command-action" class="btn-cockpit btn-warning-solid" onclick="executeConfirmedCommand()" style="padding: 8px 18px; font-size: 0.85rem; font-weight: 700;">
-                        <span>✓</span> Potvrdi i pošalji
-                    </button>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Kontejner za Toast Notifikacije -->
-    <div id="toast-container" class="toast-container"></div>
+    <nav class="mobile-bottom-nav" aria-label="Mobilna navigacija">
+        <button type="button" class="mobile-nav-btn active" id="mnav-fleet" data-nav-section="fleet" onclick="if(window.switchSection)switchSection('fleet')">
+            <span data-icon="fleet" data-icon-size="18" aria-hidden="true"></span>
+            <span>Flota</span>
+        </button>
+        <button type="button" class="mobile-nav-btn" id="mnav-records" data-nav-section="records" onclick="if(window.switchSection)switchSection('records')">
+            <span data-icon="records" data-icon-size="18" aria-hidden="true"></span>
+            <span>Kartoni</span>
+        </button>
+        <button type="button" class="mobile-nav-btn" id="mnav-drivers" data-nav-section="drivers" onclick="if(window.switchSection)switchSection('drivers')">
+            <span data-icon="drivers" data-icon-size="18" aria-hidden="true"></span>
+            <span>Drajveri</span>
+        </button>
+        <button type="button" class="mobile-nav-btn" id="mnav-updates" data-nav-section="updates" onclick="if(window.switchSection)switchSection('updates')">
+            <span data-icon="updates" data-icon-size="18" aria-hidden="true"></span>
+            <span>Zakrpe</span>
+        </button>
+        <button type="button" class="mobile-nav-btn" id="mnav-wis" data-nav-section="wis" onclick="if(window.switchSection)switchSection('wis')">
+            <span data-icon="media" data-icon-size="18" aria-hidden="true"></span>
+            <span>Mediji</span>
+        </button>
+        <button type="button" class="mobile-nav-btn" id="mnav-analytics" data-nav-section="analytics" onclick="if(window.switchSection)switchSection('analytics')">
+            <span data-icon="analytics" data-icon-size="18" aria-hidden="true"></span>
+            <span>Analitika</span>
+        </button>
+    </nav>
 
     <!-- =====================================================================
-         Vanilla JavaScript Logika
+         Klizni Cockpit Drawer
          ===================================================================== -->
+    <div id="cockpit-backdrop" class="cockpit-backdrop" aria-hidden="true"></div>
+    <aside id="cockpit-drawer" class="cockpit-drawer" role="dialog" aria-modal="true" aria-labelledby="cockpit-header-title" aria-hidden="true">
+        <div class="cockpit-drawer-header">
+            <div class="cockpit-header-info">
+                <h2 class="cockpit-header-title" id="cockpit-header-title">Radna stanica</h2>
+                <div class="cockpit-header-sub" id="cockpit-header-sub">-</div>
+                <div class="cockpit-header-badges" id="cockpit-header-badges"></div>
+            </div>
+            <button type="button" class="btn btn-ghost btn-icon" id="cockpit-close-btn" title="Zatvori panel" aria-label="Zatvori Cockpit panel">
+                <span data-icon="close" data-icon-size="18" aria-hidden="true"></span>
+            </button>
+        </div>
+
+        <div id="cockpit-tabs" class="cockpit-tabs" role="tablist" aria-label="Cockpit tabovi">
+            <button type="button" class="cockpit-tab-btn active" role="tab" aria-selected="true" data-cockpit-tab="overview">
+                <span data-icon="cpu" data-icon-size="15" aria-hidden="true"></span>
+                <span>Pregled</span>
+            </button>
+            <button type="button" class="cockpit-tab-btn" role="tab" aria-selected="false" data-cockpit-tab="monitor">
+                <span data-icon="fleet" data-icon-size="15" aria-hidden="true"></span>
+                <span>Monitor</span>
+            </button>
+            <button type="button" class="cockpit-tab-btn" role="tab" aria-selected="false" data-cockpit-tab="logs">
+                <span data-icon="terminal" data-icon-size="15" aria-hidden="true"></span>
+                <span>Logovi</span>
+            </button>
+            <button type="button" class="cockpit-tab-btn" role="tab" aria-selected="false" data-cockpit-tab="commands">
+                <span data-icon="command" data-icon-size="15" aria-hidden="true"></span>
+                <span>Komande</span>
+            </button>
+            <button type="button" class="cockpit-tab-btn" role="tab" aria-selected="false" data-cockpit-tab="report">
+                <span data-icon="records" data-icon-size="15" aria-hidden="true"></span>
+                <span>Karton</span>
+            </button>
+            <button type="button" class="cockpit-tab-btn" role="tab" aria-selected="false" data-cockpit-tab="history">
+                <span data-icon="history" data-icon-size="15" aria-hidden="true"></span>
+                <span>Istorija</span>
+            </button>
+        </div>
+
+        <div id="cockpit-drawer-body" class="cockpit-drawer-body"></div>
+        <div id="cockpit-drawer-footer" class="cockpit-drawer-footer"></div>
+    </aside>
+
+    <!-- =====================================================================
+         Globalni Modali (tačno 3)
+         ===================================================================== -->
+    <!-- Modal 1: Admin Token -->
+    <div id="admin-token-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="admin-token-modal-title" aria-hidden="true">
+        <div class="modal-box">
+            <div class="modal-header">
+                <h2 class="modal-title" id="admin-token-modal-title">
+                    <span data-icon="lock" data-icon-size="16" aria-hidden="true"></span>
+                    <span>ServisHub Admin Sesija</span>
+                </h2>
+                <button type="button" class="modal-close" id="btn-admin-token-close" aria-label="Zatvori">
+                    <span data-icon="close" data-icon-size="16" aria-hidden="true"></span>
+                </button>
+            </div>
+            <div class="modal-body">
+                <div id="auth-user-active-box" class="callout callout-info" style="display:none; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+                    <span id="auth-user-active-text">Prijavljeni ste.</span>
+                    <button type="button" class="btn btn-danger btn-sm" id="btn-auth-user-logout">
+                        <span data-icon="logout" data-icon-size="14" aria-hidden="true"></span>
+                        <span>Odjavi se</span>
+                    </button>
+                </div>
+                <div id="auth-user-login-box" style="display:flex; flex-direction:column; gap:10px;">
+                    <div class="grid-2">
+                        <div class="form-group">
+                            <label class="form-label" for="auth-login-username">Korisničko ime</label>
+                            <input type="text" id="auth-login-username" class="input" autocomplete="username" autocapitalize="none" placeholder="npr. admin">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label" for="auth-login-password">Lozinka</label>
+                            <input type="password" id="auth-login-password" class="input" autocomplete="current-password" placeholder="Unesite lozinku">
+                        </div>
+                    </div>
+                    <div style="display:flex; justify-content:flex-end;">
+                        <button type="button" class="btn btn-primary btn-sm" id="btn-auth-user-login">
+                            <span data-icon="unlock" data-icon-size="14" aria-hidden="true"></span>
+                            <span>Prijavi se</span>
+                        </button>
+                    </div>
+                </div>
+                <div style="border-top:1px solid var(--border-subtle); padding-top:10px;">
+                    <div class="callout callout-info" style="margin-bottom:8px;">
+                        <span data-icon="shield" data-icon-size="16" aria-hidden="true"></span>
+                        <span>Ili koristite serviserski token (<code>sessionStorage</code>, zaglavlje <code>X-ServisHub-Token</code>).</span>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="admin-token-input">Admin Token (SERVIS_HUB_ADMIN_TOKEN)</label>
+                        <input type="password" id="admin-token-input" class="input mono" autocomplete="off" placeholder="Unesite servisni admin token...">
+                    </div>
+                </div>
+                <div id="admin-token-status" class="badge badge-neutral" style="align-self:flex-start;">Token nije podešen</div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-danger" id="btn-admin-token-clear">
+                    <span data-icon="trash" data-icon-size="14" aria-hidden="true"></span>
+                    <span>Obriši</span>
+                </button>
+                <button type="button" class="btn btn-secondary" id="btn-admin-token-cancel">Otkaži</button>
+                <button type="button" class="btn btn-primary" id="btn-admin-token-save">
+                    <span data-icon="check" data-icon-size="14" aria-hidden="true"></span>
+                    <span>Sačuvaj</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal 2: Potvrda Akcije / Komande -->
+    <div id="command-confirm-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="command-confirm-title" aria-hidden="true">
+        <div class="modal-box">
+            <div class="modal-header">
+                <h2 class="modal-title" id="command-confirm-title">
+                    <span data-icon="alert" data-icon-size="16" aria-hidden="true"></span>
+                    <span>Potvrda Akcije</span>
+                </h2>
+                <button type="button" class="modal-close" id="btn-confirm-command-close" aria-label="Zatvori">
+                    <span data-icon="close" data-icon-size="16" aria-hidden="true"></span>
+                </button>
+            </div>
+            <div class="modal-body">
+                <div id="command-confirm-message" style="font-size:0.9rem; line-height:1.5; color:var(--text-primary);">
+                    Da li ste sigurni da želite da izvršite ovu akciju?
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" id="btn-confirm-command-cancel">Otkaži</button>
+                <button type="button" class="btn btn-warning-solid" id="btn-confirm-command-action">Potvrdi</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal 3: Fullscreen Pregled Ekrana -->
+    <div id="screen-fullscreen-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="screen-fullscreen-title" aria-hidden="true">
+        <div class="modal-box modal-box-fullscreen">
+            <div class="modal-header">
+                <h2 class="modal-title" id="screen-fullscreen-title">
+                    <span data-icon="fullscreen" data-icon-size="16" aria-hidden="true"></span>
+                    <span>Ogledalo ekrana</span>
+                </h2>
+                <div style="display:flex; align-items:center; gap:10px;">
+                    <span id="screen-fullscreen-meta" class="badge badge-neutral mono">-</span>
+                    <button type="button" class="modal-close" id="btn-screen-fullscreen-close" aria-label="Zatvori prikaz preko celog ekrana">
+                        <span data-icon="close" data-icon-size="18" aria-hidden="true"></span>
+                    </button>
+                </div>
+            </div>
+            <div class="fullscreen-img-wrap">
+                <img id="screen-fullscreen-img" alt="Prenos ekrana radne stanice">
+            </div>
+        </div>
+    </div>
+
+    <!-- Print Sertifikat (skriven na ekranu, aktivan samo u @media print) -->
+    <div id="print-certificate-root" aria-hidden="true"></div>
+
+    <!-- Toast Notifikacije -->
+    <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
     <!-- __DASHBOARD_JS__ -->
-    <script>
-        function checkLowDiskStatusAlert() {
-            fetch('/api/status')
-                .then(function(res) { return res.json(); })
-                .then(function(data) {
-                    var banner = document.getElementById('low-disk-warning-banner');
-                    if (!banner) return;
-                    var du = (data && data.disk_usage) ? data.disk_usage : {};
-                    var isCrit = Boolean((data && data.critical_disk_warning) || du.critical_disk_warning);
-                    var isLow = Boolean((data && data.low_disk_warning) || du.low_disk_warning || isCrit);
-                    if (!isLow) {
-                        banner.style.display = 'none';
-                        return;
-                    }
-                    var iconEl = document.getElementById('low-disk-warning-icon');
-                    var badgeEl = document.getElementById('low-disk-warning-badge');
-                    var textEl = document.getElementById('low-disk-warning-text');
-                    var statsEl = document.getElementById('low-disk-warning-stats');
-                    var freeGb = (du.free_gb !== undefined) ? du.free_gb : 0;
-                    var usedPct = (du.used_pct !== undefined) ? du.used_pct : 0;
-                    if (isCrit) {
-                        banner.style.borderColor = '#ef4444';
-                        banner.style.background = 'rgba(239, 68, 68, 0.18)';
-                        banner.style.color = '#fecaca';
-                        if (iconEl) iconEl.textContent = '🚨';
-                        if (badgeEl) badgeEl.textContent = 'CRITICAL_DISK_WARNING (< 5 GB)';
-                        if (statsEl) {
-                            statsEl.style.borderColor = '#ef4444';
-                            statsEl.style.color = '#fca5a5';
-                        }
-                    } else {
-                        banner.style.borderColor = '#f59e0b';
-                        banner.style.background = 'rgba(245, 158, 11, 0.14)';
-                        banner.style.color = '#fde68a';
-                        if (iconEl) iconEl.textContent = '⚠️';
-                        if (badgeEl) badgeEl.textContent = 'LOW_DISK_WARNING (< 10 GB)';
-                        if (statsEl) {
-                            statsEl.style.borderColor = '#f59e0b';
-                            statsEl.style.color = '#fcd34d';
-                        }
-                    }
-                    if (textEl) {
-                        textEl.textContent = du.status_message || data.status_message || ('Upozorenje o slobodnom prostoru na disku: ' + freeGb + ' GB slobodno.');
-                    }
-                    if (statsEl) {
-                        statsEl.textContent = freeGb + ' GB slobodno (' + usedPct + '% zauzeto)';
-                    }
-                    banner.style.display = 'flex';
-                })
-                .catch(function() {});
-        }
-        setInterval(checkLowDiskStatusAlert, 10000);
-        checkLowDiskStatusAlert();
-    </script>
 </body>
 </html>
