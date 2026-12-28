@@ -274,14 +274,15 @@ if defined Z_READY (
 
 :FinishAccelerate
 :: 6. Zavrsna verifikacija instalacionog medijuma
-if exist "Z:\win11\sources\install.esd" (
+if not defined NAS_WIN11_DIR set "NAS_WIN11_DIR=win11"
+if exist "Z:\!NAS_WIN11_DIR!\sources\install.esd" (
     echo =======================================================
-    echo  [+] USPEH: TrueNAS SMB 3.1.1 [Z:\win11\sources\install.esd] aktivan!
+    echo  [+] USPEH: TrueNAS SMB 3.1.1 [Z:\!NAS_WIN11_DIR!\sources\install.esd] aktivan!
     echo  [+] Podrzano do 20 istovremenih instalacija u paraleli!
     echo =======================================================
-) else if exist "Z:\win11\sources\install.wim" (
+) else if exist "Z:\!NAS_WIN11_DIR!\sources\install.wim" (
     echo =======================================================
-    echo  [+] USPEH: TrueNAS SMB 3.1.1 [Z:\win11\sources\install.wim] aktivan!
+    echo  [+] USPEH: TrueNAS SMB 3.1.1 [Z:\!NAS_WIN11_DIR!\sources\install.wim] aktivan!
     echo  [+] Podrzano do 20 istovremenih instalacija u paraleli!
     echo =======================================================
 ) else if exist "Y:\sources\install.esd" (

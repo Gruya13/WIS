@@ -20,7 +20,7 @@
       "embedded_launcher_version": "3.6.0"
     }
   },
-  "release_status": "staging",
+  "release_status": "production",
   "windows_validation": "pending",
   "release_package": {
     "name": "WIS paket izdanja",
