@@ -70,9 +70,13 @@ class TestV355UiAndRemoteCommandsContracts(unittest.TestCase):
     def test_02_imp102_rsa_key_parity_allowlist_and_security_guards(self):
         """IMP-102: Identičan RSA-2048 javni ključ kao u Launcheru, stroga allowlista, bez arbitrarnog PS/CMD izvršavanja."""
         ui_key = _extract_const_string(self.tel_cs, "TrustedPublicKeyXml")
-        launcher_key = _extract_const_string(self.launcher_pm_cs, "TrustedPublicKeyXml")
+        launcher_key = _extract_const_string(self.launcher_pm_cs, "TrustedProductionPublicKeyXml")
+        staging_key = _extract_const_string(self.launcher_pm_cs, "TrustedStagingPublicKeyXml")
+        staging_file_key = (ROOT / "Launcher" / "trusted_public_key.staging.xml").read_text(encoding="utf-8").strip()
         self.assertTrue(ui_key.startswith("<RSAKeyValue><Modulus>"), "UI TrustedPublicKeyXml mora postojati")
-        self.assertEqual(ui_key, launcher_key, "TrustedPublicKeyXml u TelemetryService.cs mora biti 1:1 identičan Launcher/PayloadManager.cs")
+        self.assertEqual(ui_key, launcher_key, "TrustedPublicKeyXml u TelemetryService.cs mora biti 1:1 identičan Launcher/PayloadManager.cs TrustedProductionPublicKeyXml")
+        self.assertEqual(staging_key, staging_file_key, "TrustedStagingPublicKeyXml mora biti 1:1 identičan Launcher/trusted_public_key.staging.xml")
+        self.assertNotEqual(launcher_key, staging_key, "Produkcijski i staging RSA javni ključevi MORAJU biti različiti!")
 
         # Allowlista i command-ack / deduplikacija u TelemetryService.cs
         for tok in (
@@ -360,7 +364,7 @@ namespace WIS.UI
         }
 
         public Dictionary<string, string> GetAppsStatusSnapshot() { return new Dictionary<string, string>(); }
-        public void UpdateServiceHubConnection(string url, string ver, bool ok, string publicUrl = null) { }
+        public void UpdateServiceHubConnection(string url, string ver, bool ok, string publicUrl = null, string channel = null) { }
         public void ApplyBenchmarkBaseline(BenchmarkBaseline b) { }
     }
 }

@@ -1,3 +1,0 @@
-# Runtime: Python 3.11+ standardna biblioteka i OpenSSL CLI (RSA-SHA256).
-# Python pip zavisnosti nisu potrebne za runtime.
-# Test zavisnosti: requirements-dev.txt.

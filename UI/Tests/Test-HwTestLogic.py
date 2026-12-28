@@ -572,16 +572,17 @@ class TestHwTestComponents(unittest.TestCase):
 
         ui_dir = ROOT / "UI"
 
-        # 1. Verzije v3.5.6 / ServiceHub v3.7.3 u root version.json i komponentama
+        # 1. Verzije i usklađenost WIS komponenti u root version.json (bez ServiceHub komponente)
         root_ver = json.loads((ROOT / "version.json").read_text(encoding="utf-8"))
-        self.assertEqual(root_ver["version"], "3.5.6")
-        self.assertEqual(root_ver["release_package"]["version"], "3.5.6")
-        self.assertEqual(root_ver["components"]["ui"]["version"], "3.5.6")
-        self.assertEqual(root_ver["components"]["launcher"]["version"], "3.5.6")
-        self.assertEqual(root_ver["components"]["iso"]["version"], "3.5.6")
-        self.assertEqual(root_ver["components"]["iso"]["embedded_launcher_version"], "3.5.6")
-        self.assertEqual(root_ver["components"]["servicehub"]["version"], "3.7.3")
+        wis_ver = root_ver["version"]
+        self.assertEqual(root_ver["release_package"]["version"], wis_ver)
+        self.assertEqual(root_ver["components"]["ui"]["version"], wis_ver)
+        self.assertEqual(root_ver["components"]["launcher"]["version"], wis_ver)
+        self.assertEqual(root_ver["components"]["iso"]["version"], wis_ver)
+        self.assertEqual(root_ver["components"]["iso"]["embedded_launcher_version"], wis_ver)
+        self.assertNotIn("servicehub", root_ver["components"])
         self.assertEqual(root_ver["compatibility"]["min_launcher_version"], "3.1.0")
+        self.assertEqual(root_ver["compatibility"]["min_servicehub_api"], "1.0")
 
         # 2. AudioTestWindow.cs sadrzi ManualResetEventSlim / STA Dispatcher zastitu (BUG-01)
         audio_src = (HWTEST_DIR / "Tests" / "AudioTestWindow.cs").read_text(encoding="utf-8")
@@ -805,7 +806,6 @@ class TestHwTestComponents(unittest.TestCase):
         p5_src = (ROOT / "UI" / "Skripte" / "Phases" / "Phase5-Stress.ps1").read_text(encoding="utf-8")
         p6_src = (ROOT / "UI" / "Skripte" / "Phases" / "Phase6-Finalize.ps1").read_text(encoding="utf-8")
         cleanup_src = (ROOT / "UI" / "Skripte" / "Modules" / "WIS.Cleanup.psm1").read_text(encoding="utf-8")
-        reports_src = (ROOT / "ServiceHub" / "servishub" / "reports.py").read_text(encoding="utf-8")
 
         self.assertIn("_phase5ThermalNote", shell_src)
         self.assertIn("P5.Stress", shell_src)
@@ -819,7 +819,6 @@ class TestHwTestComponents(unittest.TestCase):
         self.assertNotIn("exit 2", p5_exit_block)
         self.assertIn("### [NAPOMENA] Termalne i Servisne Napomene", p6_src)
         self.assertIn("thermal_note", cleanup_src)
-        self.assertIn("### 📝 Napomene za Servis", reports_src)
 
     def test_wis_task_253_v310_security_and_telemetry_hardening(self):
         ui_dir = ROOT / "UI"
@@ -849,7 +848,8 @@ class TestHwTestComponents(unittest.TestCase):
         self.assertIn("operator_wait_sec", shell_src)
         self.assertIn("active_hwtest_sec", shell_src)
         self.assertIn("Console.Beep(880, 140)", shell_src)
-        self.assertIn('AppVersion = "3.5.6";', result_src)
+        root_ver = json.loads((ROOT / "version.json").read_text(encoding="utf-8"))
+        self.assertIn(f'AppVersion = "{root_ver["components"]["ui"]["version"]}";', result_src)
 
         upd_src = (ROOT / "UI" / "Skripte" / "Modules" / "WIS.Update.psm1").read_text(encoding="utf-8")
         apps_src = (ROOT / "UI" / "Skripte" / "Modules" / "WIS.Apps.psm1").read_text(encoding="utf-8")
@@ -949,7 +949,6 @@ class TestHwTestComponents(unittest.TestCase):
         fp_win_src = (HWTEST_DIR / "Tests" / "FingerprintTestWindow.cs").read_text(encoding="utf-8")
         tp_win_src = (HWTEST_DIR / "Tests" / "TouchpadTestWindow.cs").read_text(encoding="utf-8")
         cam_win_src = (HWTEST_DIR / "Tests" / "CameraTestWindow.cs").read_text(encoding="utf-8")
-        handlers_src = (ROOT / "ServiceHub" / "servishub" / "handlers.py").read_text(encoding="utf-8")
         upd_src = (ROOT / "UI" / "Skripte" / "Modules" / "WIS.Update.psm1").read_text(encoding="utf-8")
 
         # HWT-01: CfgMgr32 live-devnode provera, kanonski RawPortKey, !newlyAttached i Unplug debounce/cooldown
@@ -1148,11 +1147,9 @@ class TestHwTestComponents(unittest.TestCase):
         self.assertIn('key.Equals("SSID"', ssid_fn)
         self.assertIn("YOUR_SERVICE_WIFI_SSID", ssid_fn)
 
-        # Security gate ugovori: fail-closed /api/drivers/pool/notify-harvest i X-ServisHub-Client-Token
-        notify_block = handlers_src.split('if path == "/api/drivers/pool/notify-harvest":', 1)[1].split("if sync_mode:", 1)[0]
-        self.assertIn("self._require_client_upload_token()", notify_block)
-
+        # Security gate ugovor (client-side): /api/drivers/pool/notify-harvest šalje X-ServisHub-Client-Token
         harvest_notify_fn = upd_src.split("function Send-ServisHubHarvestNotify", 1)[1].split("function Copy-FileWithHeartbeat", 1)[0]
+        self.assertIn("/api/drivers/pool/notify-harvest", harvest_notify_fn)
         self.assertIn("Get-ServisHubClientToken", harvest_notify_fn)
         self.assertIn("X-ServisHub-Client-Token", harvest_notify_fn)
 
@@ -1527,12 +1524,11 @@ class TestHwTestComponents(unittest.TestCase):
         tel_cs = (ROOT / "UI" / "TelemetryService.cs").read_text(encoding="utf-8")
         loc_cs = (ROOT / "UI" / "LocalizationService.cs").read_text(encoding="utf-8")
 
-        reports_py = (ROOT / "ServiceHub" / "servishub" / "reports.py").read_text(encoding="utf-8")
-        hub_tel_py = (ROOT / "ServiceHub" / "servishub" / "telemetry.py").read_text(encoding="utf-8")
         boot_py = (ROOT / "ISO" / "Skripte" / "Patch-BootWim.py").read_text(encoding="utf-8")
 
         # V350-01 & IMP-61: Preliminarni Basic Display status ne truje checkpoint / izvestaj
-        self.assertIn('AppVersion = "3.5.6";', result_src)
+        root_ver = json.loads((ROOT / "version.json").read_text(encoding="utf-8"))
+        self.assertIn(f'AppVersion = "{root_ver["components"]["ui"]["version"]}";', result_src)
         self.assertIn("public bool IsPassivePreliminary { get; set; }", result_src)
         self.assertIn("res.IsPassivePreliminary = true;", auto_src)
         self.assertIn("HasAnyRealCompletedTestsForCheckpoint", shell_src)
@@ -1557,7 +1553,6 @@ class TestHwTestComponents(unittest.TestCase):
         self.assertIn('(lw == 2400 && lh == 1600)) return "FHD+";', label_cs)
         self.assertIn('(lw == 2496 && lh == 1664) || (lw == 2560 && lh == 1440)) return "QHD";', label_cs)
         self.assertIn('hw["display"] =', tel_cs)
-        self.assertIn("def _format_hw_display(hw: dict) -> str:", reports_py)
 
         # V350-06: Kontrolisani Faza 4 -> 4B (InstallStaged) -> 1 reboot -> PostRebootFinalize -> Faza 5 pipeline
         self.assertIn("post_reboot_finalize", main_cs)
@@ -1579,11 +1574,10 @@ class TestHwTestComponents(unittest.TestCase):
         ):
             self.assertEqual(loc_cs.count(f'"{key}"'), 3, f"Kljuc {key} mora postojati u sr, en i zh recniku")
 
-        # V350-07: Izuzimanje License/P4.Activation iz kriticnih upozorenja Overview kartice i ServiceHub izvestaja
+        # V350-07: Izuzimanje License/P4.Activation iz kriticnih upozorenja Overview kartice
         self.assertIn('string.Equals(appItem.Id, "License", StringComparison.OrdinalIgnoreCase)', models_cs)
         self.assertIn('string.Equals(st.Id, "P4.Activation", StringComparison.OrdinalIgnoreCase)', models_cs)
         self.assertIn("RebuildOverviewAlerts()", models_cs)
-        self.assertIn("def _apps_have_real_failures(apps) -> bool:", reports_py)
 
         # V350-08: Tačna detekcija sistemskog diska uz isključenje USB/Removable/Virtual drajvova
         self.assertIn("private static int ResolveSystemDiskIndex()", main_hw_cs)
@@ -1600,13 +1594,10 @@ class TestHwTestComponents(unittest.TestCase):
         self.assertGreater(idx_t_block, 0)
         self.assertGreater(idx_t_del, idx_t_block)
 
-        # IMP-65/66/67/69: Session ID, active time watchdog i log filtriranje
+        # IMP-65/66/67/69: Session ID i active time watchdog (WIS payload ugovor)
         self.assertIn("GetOrCreateInstallSessionId", tel_cs)
         self.assertIn('data["install_session_id"] = sessionId;', tel_cs)
         self.assertIn("WaitForPhaseProcessExitWithActiveTime", main_cs)
-        self.assertIn("def _filter_stale_session_errors(", reports_py)
-        self.assertIn("def _handle_install_session_change_locked(", hub_tel_py)
-        self.assertIn("def load_today_live_logs_tail(", hub_tel_py)
 
     def test_wis_task_273_v351_hotfix_contracts(self):
         """Proverava WIS-TASK-273 (v3.5.1): V351-01/IMP-70 Phase2->5 zastitu i V351-02 driver-stage-status oporavak."""

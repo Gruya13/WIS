@@ -18,6 +18,7 @@ namespace WIS.Launcher
     {
         public string Product { get; set; }
         public int SchemaVersion { get; set; }
+        public string Channel { get; set; }
         public string Version { get; set; }
         public string ReleaseId { get; set; }
         public string MinLauncherVersion { get; set; }
@@ -33,16 +34,90 @@ namespace WIS.Launcher
 
     public static class PayloadManager
     {
-        public const string LauncherVersion = "WIS Launcher v3.5.6";
-        public const string CurrentLauncherSemVer = "3.5.6";
+        public const string LauncherVersion = "WIS Launcher v3.6.0";
+        public const string CurrentLauncherSemVer = "3.6.0";
         public const string UpdateMutexName = @"Global\WIS_Launcher_Update_Mutex";
 
-        // Ugrađeni RSA-2048 javni ključ za verifikaciju potpisa manifesta (Root of Trust)
+        // Ugrađeni RSA-2048 javni ključevi za verifikaciju potpisa manifesta (Root of Trust)
+        // Produkcijski i staging kanali su kriptografski potpuno izolovani.
 #if LAUNCHER_TESTS
-        public static string TrustedPublicKeyXml;
+        public static string TrustedProductionPublicKeyXml;
+        public static string TrustedStagingPublicKeyXml;
+        public static string TrustedPublicKeyXml
+        {
+            get { return TrustedProductionPublicKeyXml; }
+            set { TrustedProductionPublicKeyXml = value; }
+        }
 #else
-        public const string TrustedPublicKeyXml = "<RSAKeyValue><Modulus>19koZSk56CQwEH1WnrjnxJF7zso3zGFnRvoAXG9ztlPqlQS0GOJmek3jMo2hs2exapyntvYk3IgeuUtnl+EDJFt7ENkY/bM7k6jFLhoXeDZZRomBD+/N9+IBmXkaqRHbeYBAlHvSA+n6ZsUsW9iVFTb4owboOcADS9HGBrVmY0fbS303YQKlcNi3ujYzYz94n476vZNlRDdhaa6ak0a7srwpt6cS7Dc0dZ1JaBFiJ6IMB1OVSm2sxfH20O5jfRXTm/HmXdVqyXFxNuXPdflD3DQs8U/Zr/LK8a6aZzWvXfIpqaQK+CZrlc0fhVSMebvkAkCi0jmB/EdoiJn74My+Ew==</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>";
+        public const string TrustedProductionPublicKeyXml = "<RSAKeyValue><Modulus>19koZSk56CQwEH1WnrjnxJF7zso3zGFnRvoAXG9ztlPqlQS0GOJmek3jMo2hs2exapyntvYk3IgeuUtnl+EDJFt7ENkY/bM7k6jFLhoXeDZZRomBD+/N9+IBmXkaqRHbeYBAlHvSA+n6ZsUsW9iVFTb4owboOcADS9HGBrVmY0fbS303YQKlcNi3ujYzYz94n476vZNlRDdhaa6ak0a7srwpt6cS7Dc0dZ1JaBFiJ6IMB1OVSm2sxfH20O5jfRXTm/HmXdVqyXFxNuXPdflD3DQs8U/Zr/LK8a6aZzWvXfIpqaQK+CZrlc0fhVSMebvkAkCi0jmB/EdoiJn74My+Ew==</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>";
+        public const string TrustedStagingPublicKeyXml = "<RSAKeyValue><Modulus>riSBCt8Gr97R9ppY2wjcnghkFvx9QLs2T5tXcL9mPftw3LI1FSdYA3f8EuaqHWulzCnaYhMF/hNy3tMr74VRQPNimPY1M6pm9d6V4ppwowV0mmXCob7WkovoHOCxkkhD9aFV6ey8oRQF7WWcmGymRqG4OTL2Br+lIlN2CN00LjB2Unz+I78a3DZ6aH3F9GBYXLwbACrcxT3qwecqfhMgSq5c0ev2NLJdne6ZwvjjCgS0dU4WmIFM22DNaYIxugGXU0EgNKNZZiDAaEG3P5EseepbCZjZL4gWgRbTF/ANjaHSC3XcYdC137+qzrMbKekrMA5HlzWJ5QtqHFmLgQT0sQ==</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>";
+        public const string TrustedPublicKeyXml = TrustedProductionPublicKeyXml;
 #endif
+
+        private static string _activeChannel = "production";
+        public static string ActiveChannel
+        {
+            get { return _activeChannel; }
+            set
+            {
+                string norm = (value ?? "production").Trim().ToLowerInvariant();
+                _activeChannel = (norm == "staging") ? "staging" : "production";
+            }
+        }
+
+        public static bool IsStagingChannel
+        {
+            get { return string.Equals(_activeChannel, "staging", StringComparison.OrdinalIgnoreCase); }
+        }
+
+        /// <summary>
+        /// Vraća javni RSA ključ isključivo za trenutno aktivni kanal (nikakav fallback između kanala!).
+        /// </summary>
+        public static string GetActivePublicKeyXml()
+        {
+            return IsStagingChannel ? TrustedStagingPublicKeyXml : TrustedProductionPublicKeyXml;
+        }
+
+        /// <summary>
+        /// Čita [ServisHub] Channel iz Wifi-Servis.ini ako postoji; podrazumevano vraća "production".
+        /// </summary>
+        public static string LoadChannelFromIni(string iniPath)
+        {
+            string channel = "production";
+            if (string.IsNullOrEmpty(iniPath) || !File.Exists(iniPath))
+                return channel;
+            try
+            {
+                string[] lines = File.ReadAllLines(iniPath, Encoding.UTF8);
+                string currentSection = "";
+                foreach (string rawLine in lines)
+                {
+                    string line = rawLine.Trim();
+                    if (string.IsNullOrEmpty(line) || line.StartsWith("#") || line.StartsWith(";"))
+                        continue;
+                    if (line.StartsWith("[") && line.EndsWith("]"))
+                    {
+                        currentSection = line.Substring(1, line.Length - 2).Trim();
+                        continue;
+                    }
+                    if (currentSection.Equals("ServisHub", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int eqIdx = line.IndexOf('=');
+                        if (eqIdx > 0)
+                        {
+                            string key = line.Substring(0, eqIdx).Trim();
+                            string val = line.Substring(eqIdx + 1).Trim().ToLowerInvariant();
+                            if (key.Equals("Channel", StringComparison.OrdinalIgnoreCase))
+                            {
+                                channel = (val == "staging") ? "staging" : "production";
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return channel;
+        }
 
         #if LAUNCHER_TESTS
         public static readonly string SetupDir = Environment.GetEnvironmentVariable("WIS_TEST_SETUP_DIR");
@@ -228,7 +303,7 @@ namespace WIS.Launcher
             if (string.IsNullOrEmpty(signedPayload) || string.IsNullOrEmpty(base64Signature))
                 return false;
 
-            string keyXml = string.IsNullOrEmpty(publicKeyXml) ? TrustedPublicKeyXml : publicKeyXml;
+            string keyXml = string.IsNullOrEmpty(publicKeyXml) ? GetActivePublicKeyXml() : publicKeyXml;
             if (string.IsNullOrEmpty(keyXml))
                 return false;
 
@@ -359,10 +434,55 @@ namespace WIS.Launcher
                     return false;
                 }
 
-                if (parsed.SchemaVersion != 2)
+                if (parsed.SchemaVersion != 2 && parsed.SchemaVersion != 3)
                 {
-                    error = "Manifest koristi zastarelu ili nepoznatu verziju šeme (očekivano schema_version = 2).";
+                    error = "Manifest koristi zastarelu ili nepoznatu verziju šeme (očekivano schema_version = 2 ili 3).";
                     return false;
+                }
+
+                string rawChannel = JsonString(document, "channel");
+                string manifestChannel;
+                if (parsed.SchemaVersion == 3)
+                {
+                    if (string.IsNullOrEmpty(rawChannel))
+                    {
+                        error = "Manifest šeme 3 mora sadržati polje 'channel' ('production' ili 'staging').";
+                        return false;
+                    }
+                    manifestChannel = rawChannel.Trim().ToLowerInvariant();
+                    if (manifestChannel != "production" && manifestChannel != "staging")
+                    {
+                        error = "Manifest šeme 3 sadrži nepoznat kanal: " + rawChannel;
+                        return false;
+                    }
+                }
+                else
+                {
+                    if (!string.IsNullOrEmpty(rawChannel) && !string.Equals(rawChannel.Trim(), "production", StringComparison.OrdinalIgnoreCase))
+                    {
+                        error = "Manifest šeme 2 ne sme biti označen kao kanal: " + rawChannel;
+                        return false;
+                    }
+                    manifestChannel = "production";
+                }
+                parsed.Channel = manifestChannel;
+
+                string expectedChannel = ActiveChannel;
+                if (string.Equals(expectedChannel, "staging", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (parsed.SchemaVersion != 3 || !string.Equals(manifestChannel, "staging", StringComparison.Ordinal))
+                    {
+                        error = "Kanalna izolacija: na staging kanalu dozvoljeni su isključivo schema_version=3 manifesti sa channel='staging'.";
+                        return false;
+                    }
+                }
+                else
+                {
+                    if (string.Equals(manifestChannel, "staging", StringComparison.Ordinal))
+                    {
+                        error = "Kanalna izolacija: staging manifest je strogo odbijen na production kanalu.";
+                        return false;
+                    }
                 }
 
                 if (string.IsNullOrEmpty(parsed.Version) ||
@@ -436,14 +556,30 @@ namespace WIS.Launcher
                 }
 
                 string reqCanonicalSha = ComputeRequiredFilesCanonicalSha256(parsed.RequiredFiles);
-                string expectedSignedPayload = string.Format(
-                    "WIS|v2|{0}|{1}|{2}|{3}|{4}|{5}",
-                    parsed.Version,
-                    parsed.ReleaseId,
-                    parsed.SizeBytes,
-                    parsed.Sha256.ToLowerInvariant(),
-                    parsed.MinLauncherVersion,
-                    reqCanonicalSha);
+                string expectedSignedPayload;
+                if (parsed.SchemaVersion == 3)
+                {
+                    expectedSignedPayload = string.Format(
+                        "WIS|v3|{0}|{1}|{2}|{3}|{4}|{5}|{6}",
+                        parsed.Channel,
+                        parsed.Version,
+                        parsed.ReleaseId,
+                        parsed.SizeBytes,
+                        parsed.Sha256.ToLowerInvariant(),
+                        parsed.MinLauncherVersion,
+                        reqCanonicalSha);
+                }
+                else
+                {
+                    expectedSignedPayload = string.Format(
+                        "WIS|v2|{0}|{1}|{2}|{3}|{4}|{5}",
+                        parsed.Version,
+                        parsed.ReleaseId,
+                        parsed.SizeBytes,
+                        parsed.Sha256.ToLowerInvariant(),
+                        parsed.MinLauncherVersion,
+                        reqCanonicalSha);
+                }
 
                 if (!string.Equals(parsed.SignedPayload, expectedSignedPayload, StringComparison.Ordinal))
                 {
@@ -451,9 +587,10 @@ namespace WIS.Launcher
                     return false;
                 }
 
-                if (!VerifyRsaSha256Signature(expectedSignedPayload, parsed.Signature, TrustedPublicKeyXml))
+                string activeKeyXml = GetActivePublicKeyXml();
+                if (string.IsNullOrEmpty(activeKeyXml) || !VerifyRsaSha256Signature(expectedSignedPayload, parsed.Signature, activeKeyXml))
                 {
-                    error = "RSA-2048 digitalni potpis manifesta nije validan!";
+                    error = string.Format("RSA-2048 digitalni potpis manifesta nije validan za kanal '{0}'!", expectedChannel);
                     return false;
                 }
 
@@ -491,6 +628,8 @@ namespace WIS.Launcher
                 req.Method = "GET";
                 req.Timeout = 5000;
                 req.ReadWriteTimeout = 5000;
+                req.Headers.Add("X-Environment", ActiveChannel);
+                req.Headers.Add("X-Client-System", "wis");
 
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                 using (StreamReader reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
@@ -1131,6 +1270,8 @@ namespace WIS.Launcher
                 req.Method = "GET";
                 req.Timeout = 10000;
                 req.ReadWriteTimeout = 30000;
+                req.Headers.Add("X-Environment", ActiveChannel);
+                req.Headers.Add("X-Client-System", "wis");
 
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                 {

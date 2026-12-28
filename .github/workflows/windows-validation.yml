@@ -2,9 +2,28 @@ name: Windows validation
 on:
   workflow_dispatch:
   push:
-    paths: ['ISO/Skripte/**', 'UI/**', 'Launcher/**', 'ServiceHub/**', 'Tools/**', 'version.json', '.github/workflows/windows-validation.yml']
+    branches: [main, staging]
+    paths:
+      - 'ISO/Skripte/**'
+      - 'ISO/FirstLogon.*'
+      - 'ISO/SetupComplete.*'
+      - 'ISO/WIS-*.cmd'
+      - 'UI/**'
+      - 'Launcher/**'
+      - 'Tools/**'
+      - 'version.json'
+      - '.github/workflows/windows-validation.yml'
   pull_request:
-    paths: ['ISO/Skripte/**', 'UI/**', 'Launcher/**', 'ServiceHub/**', 'Tools/**', 'version.json', '.github/workflows/windows-validation.yml']
+    paths:
+      - 'ISO/Skripte/**'
+      - 'ISO/FirstLogon.*'
+      - 'ISO/SetupComplete.*'
+      - 'ISO/WIS-*.cmd'
+      - 'UI/**'
+      - 'Launcher/**'
+      - 'Tools/**'
+      - 'version.json'
+      - '.github/workflows/windows-validation.yml'
 permissions:
   contents: read
 jobs:
@@ -12,6 +31,8 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
       - uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
       - name: Windows PowerShell 5.1, Launcher behavior, WPF build and provenance
         shell: powershell
@@ -25,6 +46,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
@@ -45,17 +68,243 @@ jobs:
             fi
             install_pkgs
           fi
-      - run: python -m pip install -r ServiceHub/requirements-dev.txt ruff
-      - run: ruff check --select F821 "ISO/USB Tool/core/system_inspector.py" ServiceHub/servishub
+      - run: python -m pip install ruff
+      - run: ruff check --select F821 "ISO/USB Tool/core/system_inspector.py" ISO/Skripte/wis_release_lib.py
       - run: |
           python -c "import pathlib, sys; bad=[p for p in ('UI/LibreHardwareMonitorLib.dll','UI/HidSharp.dll') if pathlib.Path(p).exists()]; sys.exit('Zabranjeni DLL fajlovi u repou: ' + ', '.join(bad) if bad else 0)"
-      - run: python -m unittest discover -s tests -q
-        working-directory: ServiceHub
       - run: python ISO/Skripte/Sync-Versions.py --check
       - run: python ISO/Skripte/Verify-PowerShellSyntax.py
       - run: python ISO/Skripte/Verify-CSharpSyntax.py
       - run: python Launcher/Tests/run_tests.py
-      - run: python -m unittest UI/Tests/Test-HwTestLogic.py UI/Tests/Test-AutopilotPreOobeCache.py UI/Tests/Test-UpdateAndDriversLogic.py UI/Tests/Test-LocalizationParity.py
-      - run: git diff --check
+      - run: python -m unittest UI/Tests/Test-VersionSources.py UI/Tests/Test-ReleasePipeline.py UI/Tests/Test-HwTestLogic.py UI/Tests/Test-AutopilotPreOobeCache.py UI/Tests/Test-UpdateAndDriversLogic.py UI/Tests/Test-LocalizationParity.py UI/Tests/Test-V355UiAndRemoteCommands.py UI/Tests/Test-V356UiAndHwTest.py
+      - run: git show --check --format="" HEAD
+
+  publish-staging-release:
+    needs: [windows-contract, linux-contract]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
+    runs-on: ubuntu-24.04
+    environment: staging
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Download Windows build artifact (outside repo)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-build-${{ github.sha }}
+          path: ${{ runner.temp }}/win-build
+      - name: Write staging signing key (0600, outside repo)
+        env:
+          SIGNING_KEY: ${{ secrets.WIS_SIGNING_PRIVATE_KEY_STAGING }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "[FAIL] Nedostaje secret WIS_SIGNING_PRIVATE_KEY_STAGING." >&2
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$SIGNING_KEY" > "$RUNNER_TEMP/signing.pem"
+          chmod 600 "$RUNNER_TEMP/signing.pem"
+      - name: Sign, verify and package staging release
+        id: pkg
+        run: |
+          set -euo pipefail
+          # CI runner nema gitignored ISO/sources/$OEM$/$1/setup/Drivers/Net (145 MB), koji je već ugrađen u ISO sliku
+          python3 ISO/Skripte/Release-WIS.py publish \
+            --channel staging \
+            --build-dir "$RUNNER_TEMP/win-build" \
+            --cache-dir "$RUNNER_TEMP/release-cache" \
+            --private-key "$RUNNER_TEMP/signing.pem" \
+            --skip-network-drivers \
+            --skip-vm-validation \
+            --waive-reason "GitHub Actions automatski staging release build ${{ github.sha }}"
+          REL_ID=$(python3 -c "import json; print(json.load(open('$RUNNER_TEMP/release-cache/current.json'))['release_id'])")
+          REL_DIR="$RUNNER_TEMP/release-cache/releases/$REL_ID"
+          python3 ISO/Skripte/Sign-PayloadManifest.py \
+            --verify-only \
+            --channel staging \
+            --public-key Launcher/trusted_public_key.staging.xml \
+            --zip "$REL_DIR/wis-payload.zip" \
+            --meta "$REL_DIR/payload_meta.json"
+          OUT_DIR="$RUNNER_TEMP/release-out"
+          rm -rf "$OUT_DIR" && mkdir -p "$OUT_DIR"
+          cp "$REL_DIR/wis-payload.zip" "$OUT_DIR/wis-payload.zip"
+          cp "$REL_DIR/payload_meta.json" "$OUT_DIR/payload_meta.json"
+          python3 - "$OUT_DIR" "${{ github.sha }}" <<'PY'
+          import datetime, json, pathlib, sys
+          out = pathlib.Path(sys.argv[1])
+          sha = sys.argv[2]
+          meta = json.loads((out / 'payload_meta.json').read_text(encoding='utf-8'))
+          manifest = {
+              'repo': 'Gruya13/WIS',
+              'channel': 'staging',
+              'version': meta['version'],
+              'release_id': meta['release_id'],
+              'source_commit': meta.get('source_commit', sha),
+              'sha256': meta['sha256'],
+              'size': meta['size'],
+              'schema_version': meta['schema_version'],
+              'built_at': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+              'assets': ['wis-payload.zip', 'payload_meta.json'],
+          }
+          (out / 'release-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+          PY
+          (cd "$OUT_DIR" && sha256sum wis-payload.zip payload_meta.json release-manifest.json > SHA256SUMS.txt)
+          echo "release_id=$REL_ID" >> "$GITHUB_OUTPUT"
+          echo "version=$(python3 -c "import json; print(json.load(open('$OUT_DIR/release-manifest.json'))['version'])")" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(python3 -c "import json; print(json.load(open('$OUT_DIR/release-manifest.json'))['sha256'])")" >> "$GITHUB_OUTPUT"
+      - name: Publish rolling staging-latest pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="$RUNNER_TEMP/release-out"
+          TAG="staging-latest"
+          NOTES="WIS Staging v${{ steps.pkg.outputs.version }} (${{ steps.pkg.outputs.release_id }}) — commit ${{ github.sha }}, SHA-256: ${{ steps.pkg.outputs.sha256 }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "$TAG" "$GITHUB_SHA"
+          git push -f origin "$TAG"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "$OUT_DIR/wis-payload.zip" \
+              "$OUT_DIR/payload_meta.json" \
+              "$OUT_DIR/release-manifest.json" \
+              "$OUT_DIR/SHA256SUMS.txt" \
+              --clobber
+            gh release edit "$TAG" \
+              --prerelease \
+              --title "WIS Staging Latest" \
+              --notes "$NOTES"
+          else
+            gh release create "$TAG" \
+              "$OUT_DIR/wis-payload.zip" \
+              "$OUT_DIR/payload_meta.json" \
+              "$OUT_DIR/release-manifest.json" \
+              "$OUT_DIR/SHA256SUMS.txt" \
+              --prerelease \
+              --title "WIS Staging Latest" \
+              --notes "$NOTES"
+          fi
+      - name: Cleanup signing key (always)
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/signing.pem" ]; then
+            shred -u "$RUNNER_TEMP/signing.pem" 2>/dev/null || rm -f "$RUNNER_TEMP/signing.pem"
+          fi
+
+  publish-production-release:
+    needs: [windows-contract, linux-contract]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: production
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Download Windows build artifact (outside repo)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-build-${{ github.sha }}
+          path: ${{ runner.temp }}/win-build
+      - name: Write production signing key (0600, outside repo)
+        env:
+          SIGNING_KEY: ${{ secrets.WIS_SIGNING_PRIVATE_KEY_PRODUCTION }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "[FAIL] Nedostaje secret WIS_SIGNING_PRIVATE_KEY_PRODUCTION." >&2
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$SIGNING_KEY" > "$RUNNER_TEMP/signing.pem"
+          chmod 600 "$RUNNER_TEMP/signing.pem"
+      - name: Sign, verify and package production release
+        id: pkg
+        run: |
+          set -euo pipefail
+          # CI runner nema gitignored ISO/sources/$OEM$/$1/setup/Drivers/Net (145 MB), koji je već ugrađen u ISO sliku
+          python3 ISO/Skripte/Release-WIS.py publish \
+            --channel production \
+            --build-dir "$RUNNER_TEMP/win-build" \
+            --cache-dir "$RUNNER_TEMP/release-cache" \
+            --private-key "$RUNNER_TEMP/signing.pem" \
+            --skip-network-drivers \
+            --skip-vm-validation \
+            --waive-reason "GitHub Actions automatski production release build ${{ github.sha }}"
+          REL_ID=$(python3 -c "import json; print(json.load(open('$RUNNER_TEMP/release-cache/current.json'))['release_id'])")
+          REL_DIR="$RUNNER_TEMP/release-cache/releases/$REL_ID"
+          python3 ISO/Skripte/Sign-PayloadManifest.py \
+            --verify-only \
+            --channel production \
+            --public-key Launcher/trusted_public_key.xml \
+            --zip "$REL_DIR/wis-payload.zip" \
+            --meta "$REL_DIR/payload_meta.json"
+          OUT_DIR="$RUNNER_TEMP/release-out"
+          rm -rf "$OUT_DIR" && mkdir -p "$OUT_DIR"
+          cp "$REL_DIR/wis-payload.zip" "$OUT_DIR/wis-payload.zip"
+          cp "$REL_DIR/payload_meta.json" "$OUT_DIR/payload_meta.json"
+          python3 - "$OUT_DIR" "${{ github.sha }}" <<'PY'
+          import datetime, json, pathlib, sys
+          out = pathlib.Path(sys.argv[1])
+          sha = sys.argv[2]
+          meta = json.loads((out / 'payload_meta.json').read_text(encoding='utf-8'))
+          manifest = {
+              'repo': 'Gruya13/WIS',
+              'channel': 'production',
+              'version': meta['version'],
+              'release_id': meta['release_id'],
+              'source_commit': meta.get('source_commit', sha),
+              'sha256': meta['sha256'],
+              'size': meta['size'],
+              'schema_version': meta['schema_version'],
+              'built_at': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+              'assets': ['wis-payload.zip', 'payload_meta.json'],
+          }
+          (out / 'release-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+          PY
+          (cd "$OUT_DIR" && sha256sum wis-payload.zip payload_meta.json release-manifest.json > SHA256SUMS.txt)
+          VER=$(python3 -c "import json; print(json.load(open('$OUT_DIR/release-manifest.json'))['version'])")
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          echo "release_id=$REL_ID" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VER}-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(python3 -c "import json; print(json.load(open('$OUT_DIR/release-manifest.json'))['sha256'])")" >> "$GITHUB_OUTPUT"
+      - name: Publish immutable production release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="$RUNNER_TEMP/release-out"
+          TAG="${{ steps.pkg.outputs.tag }}"
+          NOTES="WIS Production v${{ steps.pkg.outputs.version }} (${{ steps.pkg.outputs.release_id }}) — commit ${{ github.sha }}, SHA-256: ${{ steps.pkg.outputs.sha256 }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag "$TAG" "$GITHUB_SHA"
+          git push origin "$TAG"
+          gh release create "$TAG" \
+            "$OUT_DIR/wis-payload.zip" \
+            "$OUT_DIR/payload_meta.json" \
+            "$OUT_DIR/release-manifest.json" \
+            "$OUT_DIR/SHA256SUMS.txt" \
+            --latest \
+            --title "WIS v${{ steps.pkg.outputs.version }} ($TAG)" \
+            --notes "$NOTES"
+      - name: Cleanup signing key (always)
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/signing.pem" ]; then
+            shred -u "$RUNNER_TEMP/signing.pem" 2>/dev/null || rm -f "$RUNNER_TEMP/signing.pem"
+          fi
 # Restart/cleanup harness runs only inside a dedicated disposable Windows VM.
 # Hosted CI above never runs the installer or modifies WLAN profiles.

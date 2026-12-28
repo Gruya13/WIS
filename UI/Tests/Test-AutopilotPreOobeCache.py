@@ -408,13 +408,15 @@ class TestAutopilotPreOobeCache(unittest.TestCase):
             self.assertIn("IMAGE_TYPE=preinstalled", tag_txt)
             self.assertIn("WIM_VERSION=26200.8037-heavy-v1", tag_txt)
 
-        # 3. WIS-AcceleratePE.cmd i Patch-BootWim.py moraju porediti Y:\WIS_IMAGE_PROFILE.tag i Z:\win11\WIS_IMAGE_PROFILE.tag PRE detach/remap
+        # 3. WIS-AcceleratePE.cmd i Patch-BootWim.py moraju porediti Y:\WIS_IMAGE_PROFILE.tag i Z:\(win11|!NAS_WIN11_DIR!)\WIS_IMAGE_PROFILE.tag PRE detach/remap
         for label, src in (("WIS-AcceleratePE.cmd", self.accel_pe_src), ("Patch-BootWim.py", self.patch_bootwim_src)):
             idx_y_tag = src.find(r'Y:\WIS_IMAGE_PROFILE.tag')
             idx_z_tag = src.find(r'Z:\win11\WIS_IMAGE_PROFILE.tag')
+            if idx_z_tag < 0:
+                idx_z_tag = src.find(r'Z:\!NAS_WIN11_DIR!\WIS_IMAGE_PROFILE.tag')
             idx_detach = src.find(r'if exist "T:\iventoy.iso"')
             self.assertGreater(idx_y_tag, 0, f"{label} mora citati Y:\\WIS_IMAGE_PROFILE.tag")
-            self.assertGreater(idx_z_tag, idx_y_tag, f"{label} mora porediti Z:\\win11\\WIS_IMAGE_PROFILE.tag")
+            self.assertGreater(idx_z_tag, idx_y_tag, f"{label} mora porediti Z:\\win11 (ili !NAS_WIN11_DIR!)\\WIS_IMAGE_PROFILE.tag")
             self.assertGreater(idx_detach, idx_z_tag, f"{label} mora izvrsiti poredjenje taga PRE detach-a T:\\iventoy.iso")
             self.assertIn('ALLOW_Z_SWITCH', src)
             self.assertIn('WIS_PROFILE_MISMATCH.tag', src)

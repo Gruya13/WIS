@@ -36,17 +36,28 @@ exit /b 1
 
 :InitAndMapSetup
 call :LoadIniCredentials
+set "NAS_WIN11_SUB=%~2"
+if "!NAS_WIN11_SUB!"=="" (
+    set "NAS_WIN11_SUB=win11"
+    if exist "Y:\WIS_IMAGE_PROFILE.tag" (
+        find.exe /I "CHANNEL=staging" "Y:\WIS_IMAGE_PROFILE.tag" >nul 2>&1 && set "NAS_WIN11_SUB=win11-staging"
+        find.exe /I "IMAGE_TYPE=golden-staging" "Y:\WIS_IMAGE_PROFILE.tag" >nul 2>&1 && set "NAS_WIN11_SUB=win11-staging"
+        find.exe /I "IMAGE_TYPE=lean-staging" "Y:\WIS_IMAGE_PROFILE.tag" >nul 2>&1 && set "NAS_WIN11_SUB=win11-staging"
+        find.exe /I "IMAGE_TYPE=preinstalled-staging" "Y:\WIS_IMAGE_PROFILE.tag" >nul 2>&1 && set "NAS_WIN11_SUB=win11-staging"
+        find.exe /I "IMAGE_TYPE=full-staging" "Y:\WIS_IMAGE_PROFILE.tag" >nul 2>&1 && set "NAS_WIN11_SUB=win11-staging"
+    )
+)
 
 find.exe /I "truenas.servis" "%SystemRoot%\System32\drivers\etc\hosts" >nul 2>&1
 if errorlevel 1 echo !NAS_HOST! truenas.servis>>"%SystemRoot%\System32\drivers\etc\hosts"
 
-:: Provera da li je Y: vec montiran na nase TrueNAS deljenje sa postojecim install.esd
-net.exe use | find.exe /I "Y:" | find.exe /I "!NAS_SHARE!\win11" >nul 2>&1
+:: Provera da li je Y: vec montiran na odgovarajuce TrueNAS deljenje sa postojecim install.esd
+net.exe use | find.exe /I "Y:" | find.exe /I "!NAS_SHARE!\!NAS_WIN11_SUB!" >nul 2>&1
 if not errorlevel 1 if exist "Y:\sources\install.esd" exit /b 0
 if not errorlevel 1 if exist "Y:\sources\install.wim" exit /b 0
 
 :: ZASTITA: Ako Y: vec ima postojeci install.esd ili install.wim (npr. iVentoy virtuelni CD-ROM),
-:: i TrueNAS Z:\win11 nije dostupan, NE gaziti Y: bezuslovno!
+:: i TrueNAS Z:\!NAS_WIN11_SUB! nije dostupan, NE gaziti Y: bezuslovno!
 if exist "Y:\sources\install.esd" (
     fsutil.exe fsinfo drivetype Y: 2>nul | find.exe /I "CD-ROM" >nul 2>&1
     if not errorlevel 1 (
@@ -69,16 +80,16 @@ net.exe use Y: /delete /y >nul 2>&1
 
 if defined NAS_PASS (
     for /L %%i in (1,1,2) do (
-        net.exe use Y: "\\truenas.servis\!NAS_SHARE!\win11" "!NAS_PASS!" /user:!NAS_USER! /persistent:no >nul 2>&1
+        net.exe use Y: "\\truenas.servis\!NAS_SHARE!\!NAS_WIN11_SUB!" "!NAS_PASS!" /user:!NAS_USER! /persistent:no >nul 2>&1
         if not errorlevel 1 exit /b 0
-        net.exe use Y: "\\!NAS_HOST!\!NAS_SHARE!\win11" "!NAS_PASS!" /user:!NAS_USER! /persistent:no >nul 2>&1
+        net.exe use Y: "\\!NAS_HOST!\!NAS_SHARE!\!NAS_WIN11_SUB!" "!NAS_PASS!" /user:!NAS_USER! /persistent:no >nul 2>&1
         if not errorlevel 1 exit /b 0
         ping.exe -n 2 127.0.0.1 >nul 2>&1
     )
 )
-net.exe use Y: "\\truenas.servis\!NAS_SHARE!\win11" /persistent:no >nul 2>&1
+net.exe use Y: "\\truenas.servis\!NAS_SHARE!\!NAS_WIN11_SUB!" /persistent:no >nul 2>&1
 if not errorlevel 1 exit /b 0
-net.exe use Y: "\\!NAS_HOST!\!NAS_SHARE!\win11" /persistent:no >nul 2>&1
+net.exe use Y: "\\!NAS_HOST!\!NAS_SHARE!\!NAS_WIN11_SUB!" /persistent:no >nul 2>&1
 exit /b %errorlevel%
 
 :InitAndMapProgrami

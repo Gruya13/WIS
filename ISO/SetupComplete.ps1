@@ -177,9 +177,11 @@ function Get-SetupDeviceSerial {
 
 function Read-ServisHubConfigFromIni {
     $cfg = [PSCustomObject]@{
+        Channel     = 'production'
         Url         = 'http://192.168.170.254:8080'
         ClientToken = ''
     }
+    $urlExplicit = $false
     $iniCands = New-Object System.Collections.ArrayList
     [void]$iniCands.Add((Join-Path $SetupDir 'Wifi-Servis.ini'))
     try {
@@ -205,16 +207,27 @@ function Read-ServisHubConfigFromIni {
                 continue
             }
             if (-not $inHub) { continue }
-            if ($line -match '^\s*Url\s*=\s*(.+)$') {
+            if ($line -match '^\s*Channel\s*=\s*(.+)$') {
+                $chVal = $matches[1].Trim().ToLowerInvariant()
+                if ($chVal -eq 'staging') {
+                    $cfg.Channel = 'staging'
+                } else {
+                    $cfg.Channel = 'production'
+                }
+            } elseif ($line -match '^\s*Url\s*=\s*(.+)$') {
                 $u = $matches[1].Trim().TrimEnd('/')
                 if ($u -match '^https?://[A-Za-z0-9.\-:]+(/.*)?$') {
                     $cfg.Url = $u
+                    $urlExplicit = $true
                 }
             } elseif ($line -match '^\s*ClientToken\s*=\s*(.+)$') {
                 $cfg.ClientToken = $matches[1].Trim()
             }
         }
     } catch {}
+    if ($cfg.Channel -eq 'staging' -and (-not $urlExplicit)) {
+        $cfg.Url = 'http://192.168.170.254:8081'
+    }
     return $cfg
 }
 
@@ -241,6 +254,8 @@ function Send-AutopilotVerdictToHub {
         $req.ContentType = 'application/json; charset=utf-8'
         $req.Timeout = 5000
         $req.ReadWriteTimeout = 5000
+        $req.Headers.Add('X-Environment', $hubCfg.Channel)
+        $req.Headers.Add('X-Client-System', 'wis')
         if ($hasToken) {
             $req.Headers.Add('X-ServisHub-Client-Token', $hubCfg.ClientToken)
         }

@@ -366,6 +366,7 @@ try {
 try {
     $localIniPath = 'C:\setup\Wifi-Servis.ini'
     $localHasToken = $false
+    $localChannel = 'production'
     $nasHostTok = '192.168.170.254'
     $nasUserTok = ''
     $nasPassTok = ''
@@ -386,6 +387,11 @@ try {
                 if (-not [string]::IsNullOrWhiteSpace($candTok) -and $candTok -notmatch '^(?i)(CHANGE_ME|YOUR_.*|PLACEHOLDER)$') {
                     $localHasToken = $true
                 }
+            } elseif ($curSecTok -ieq 'ServisHub' -and $ln -match '^\s*Channel\s*=\s*(.+)$') {
+                $candCh = $matches[1].Trim().ToLowerInvariant()
+                if ($candCh -eq 'staging') {
+                    $localChannel = 'staging'
+                }
             } elseif (($curSecTok -ieq 'NAS' -or $curSecTok -ieq 'Updates') -and $ln -match '^\s*(Host|Ip|Server)\s*=\s*(.+)$') {
                 $hVal = $matches[2].Trim()
                 if (-not [string]::IsNullOrWhiteSpace($hVal)) { $nasHostTok = $hVal }
@@ -399,7 +405,9 @@ try {
         }
     }
 
-    if (-not $localHasToken) {
+    if ($localChannel -ieq 'staging') {
+        Write-Log '[IMP-125c] Detektovan Channel=staging — preskacem prod NAS ClientToken sync.' 'INFO' 'ClientTokenSync'
+    } elseif (-not $localHasToken) {
         Write-Log '[IMP-125c] Lokalni C:\setup\Wifi-Servis.ini nema [ServisHub] ClientToken — pokusavam sinhronizaciju sa NAS Wifi-Servis.ini...' 'INFO' 'ClientTokenSync'
         $shareListTok = @('Servis', 'Programi', 'WIS')
         if (-not [string]::IsNullOrWhiteSpace($nasSharePref) -and ($shareListTok -notcontains $nasSharePref)) {

@@ -150,33 +150,44 @@ if not defined HAS_Z_MEDIA (
     )
 )
 
-:: 5. IMP-112 Provera podudarnosti WIS_IMAGE_PROFILE.tag pre prebacivanja sa Y:\ na Z:\win11
+:: 5. IMP-112 Provera kanala (production vs staging) i podudarnosti WIS_IMAGE_PROFILE.tag pre prebacivanja sa Y:\ na Z:\<nas_subdir>
+set "Y_CHANNEL=production"
+set "Y_IMAGE_TYPE="
+set "Y_WIM_VERSION="
+set "NAS_WIN11_DIR=win11"
+if exist "Y:\WIS_IMAGE_PROFILE.tag" (
+    call :ReadProfileTag "Y:\WIS_IMAGE_PROFILE.tag" Y
+    if /I "!Y_CHANNEL!"=="staging" set "NAS_WIN11_DIR=win11-staging"
+    if /I "!Y_IMAGE_TYPE!"=="golden-staging" set "NAS_WIN11_DIR=win11-staging"
+    if /I "!Y_IMAGE_TYPE!"=="lean-staging" set "NAS_WIN11_DIR=win11-staging"
+    if /I "!Y_IMAGE_TYPE!"=="preinstalled-staging" set "NAS_WIN11_DIR=win11-staging"
+    if /I "!Y_IMAGE_TYPE!"=="full-staging" set "NAS_WIN11_DIR=win11-staging"
+)
+
 set "Z_READY="
-if exist "Z:\win11\sources\install.esd" set "Z_READY=1"
-if exist "Z:\win11\sources\install.wim" set "Z_READY=1"
+if exist "Z:\!NAS_WIN11_DIR!\sources\install.esd" set "Z_READY=1"
+if exist "Z:\!NAS_WIN11_DIR!\sources\install.wim" set "Z_READY=1"
 
 if defined Z_READY (
-    echo [+] TrueNAS SMB 3.1.1 montiran na Z:\ [Z:\win11\sources je spreman]!
-    echo [%TIME%] TrueNAS uspesno montiran na Z:\. >> "%WIS_LOG%" 2>nul
+    echo [+] TrueNAS SMB 3.1.1 montiran na Z:\ [Z:\!NAS_WIN11_DIR!\sources je spreman]!
+    echo [%TIME%] TrueNAS uspesno montiran na Z:\ [!NAS_WIN11_DIR!]. >> "%WIS_LOG%" 2>nul
 
     set "Y_IS_NAS="
-    net.exe use Y: 2>nul | find.exe /I "win11" >nul 2>&1 && set "Y_IS_NAS=1"
+    net.exe use Y: 2>nul | find.exe /I "!NAS_WIN11_DIR!" >nul 2>&1 && set "Y_IS_NAS=1"
 
     set "Y_HAS_SOURCE="
     if exist "Y:\sources\install.esd" set "Y_HAS_SOURCE=1"
     if exist "Y:\sources\install.wim" set "Y_HAS_SOURCE=1"
 
     set "ALLOW_Z_SWITCH=1"
-    set "Y_IMAGE_TYPE="
-    set "Y_WIM_VERSION="
+    set "Z_CHANNEL=production"
     set "Z_IMAGE_TYPE="
     set "Z_WIM_VERSION="
 
     if not defined Y_IS_NAS (
         if exist "Y:\WIS_IMAGE_PROFILE.tag" (
-            call :ReadProfileTag "Y:\WIS_IMAGE_PROFILE.tag" Y
-            if exist "Z:\win11\WIS_IMAGE_PROFILE.tag" (
-                call :ReadProfileTag "Z:\win11\WIS_IMAGE_PROFILE.tag" Z
+            if exist "Z:\!NAS_WIN11_DIR!\WIS_IMAGE_PROFILE.tag" (
+                call :ReadProfileTag "Z:\!NAS_WIN11_DIR!\WIS_IMAGE_PROFILE.tag" Z
                 if "!Y_IMAGE_TYPE!"=="" (
                     set "ALLOW_Z_SWITCH=0"
                     echo [!] IMP-112: Nevalidan Y:\WIS_IMAGE_PROFILE.tag - zadrzavam izvorni medijum Y:\.
@@ -187,28 +198,28 @@ if defined Z_READY (
                     echo [%TIME%] IMP-112 BLOKADA: Y:\WIS_IMAGE_PROFILE.tag nema WIM_VERSION - zadrzan Y:\. >> "%WIS_LOG%" 2>nul
                 ) else if /I not "!Y_IMAGE_TYPE!"=="!Z_IMAGE_TYPE!" (
                     set "ALLOW_Z_SWITCH=0"
-                    echo [!] IMP-112 BLOKADA: Razlicit profil slike! Y:\=[!Y_IMAGE_TYPE!/!Y_WIM_VERSION!] vs Z:\win11=[!Z_IMAGE_TYPE!/!Z_WIM_VERSION!] - zadrzavam Y:\!
+                    echo [!] IMP-112 BLOKADA: Razlicit profil slike! Y:\=[!Y_IMAGE_TYPE!/!Y_WIM_VERSION!] vs Z:\!NAS_WIN11_DIR!=[!Z_IMAGE_TYPE!/!Z_WIM_VERSION!] - zadrzavam Y:\!
                     echo [%TIME%] IMP-112 BLOKADA: Neslaganje IMAGE_TYPE Y=[!Y_IMAGE_TYPE!] vs Z=[!Z_IMAGE_TYPE!] - zadrzan izvorni medijum Y:\. >> "%WIS_LOG%" 2>nul
                 ) else if /I not "!Y_WIM_VERSION!"=="!Z_WIM_VERSION!" (
                     set "ALLOW_Z_SWITCH=0"
-                    echo [!] IMP-112 BLOKADA: Razlicita verzija slike! Y:\=[!Y_IMAGE_TYPE!/!Y_WIM_VERSION!] vs Z:\win11=[!Z_IMAGE_TYPE!/!Z_WIM_VERSION!] - zadrzavam Y:\!
+                    echo [!] IMP-112 BLOKADA: Razlicita verzija slike! Y:\=[!Y_IMAGE_TYPE!/!Y_WIM_VERSION!] vs Z:\!NAS_WIN11_DIR!=[!Z_IMAGE_TYPE!/!Z_WIM_VERSION!] - zadrzavam Y:\!
                     echo [%TIME%] IMP-112 BLOKADA: Neslaganje WIM_VERSION Y=[!Y_WIM_VERSION!] vs Z=[!Z_WIM_VERSION!] - zadrzan izvorni medijum Y:\. >> "%WIS_LOG%" 2>nul
                 ) else (
-                    echo [+] IMP-112 OK: Profil i verzija se poklapaju [!Y_IMAGE_TYPE! / !Y_WIM_VERSION!] - dozvoljeno prebacivanje na Z:\win11.
-                    echo [%TIME%] IMP-112 OK: Poklapanje WIS_IMAGE_PROFILE.tag [!Y_IMAGE_TYPE! / !Y_WIM_VERSION!] - prebacujem na Z:\win11. >> "%WIS_LOG%" 2>nul
+                    echo [+] IMP-112 OK: Profil i verzija se poklapaju [!Y_IMAGE_TYPE! / !Y_WIM_VERSION!] - dozvoljeno prebacivanje na Z:\!NAS_WIN11_DIR!.
+                    echo [%TIME%] IMP-112 OK: Poklapanje WIS_IMAGE_PROFILE.tag [!Y_IMAGE_TYPE! / !Y_WIM_VERSION!] - prebacujem na Z:\!NAS_WIN11_DIR!. >> "%WIS_LOG%" 2>nul
                 )
             ) else (
                 set "ALLOW_Z_SWITCH=0"
-                echo [!] IMP-112 BLOKADA: Izvorni Y:\ ima WIS_IMAGE_PROFILE.tag [!Y_IMAGE_TYPE!/!Y_WIM_VERSION!], a Z:\win11 nema marker - zadrzavam Y:\!
-                echo [%TIME%] IMP-112 BLOKADA: Z:\win11 nema WIS_IMAGE_PROFILE.tag [Y=!Y_IMAGE_TYPE!/!Y_WIM_VERSION!] - zadrzan izvorni medijum Y:\. >> "%WIS_LOG%" 2>nul
+                echo [!] IMP-112 BLOKADA: Izvorni Y:\ ima WIS_IMAGE_PROFILE.tag [!Y_IMAGE_TYPE!/!Y_WIM_VERSION!], a Z:\!NAS_WIN11_DIR! nema marker - zadrzavam Y:\!
+                echo [%TIME%] IMP-112 BLOKADA: Z:\!NAS_WIN11_DIR! nema WIS_IMAGE_PROFILE.tag [Y=!Y_IMAGE_TYPE!/!Y_WIM_VERSION!] - zadrzan izvorni medijum Y:\. >> "%WIS_LOG%" 2>nul
             )
         ) else if defined Y_HAS_SOURCE (
-            if exist "Z:\win11\WIS_IMAGE_PROFILE.tag" (
-                call :ReadProfileTag "Z:\win11\WIS_IMAGE_PROFILE.tag" Z
+            if exist "Z:\!NAS_WIN11_DIR!\WIS_IMAGE_PROFILE.tag" (
+                call :ReadProfileTag "Z:\!NAS_WIN11_DIR!\WIS_IMAGE_PROFILE.tag" Z
                 if /I not "!Z_IMAGE_TYPE!"=="lean" (
                     set "ALLOW_Z_SWITCH=0"
-                    echo [!] IMP-112 BLOKADA: Izvorni Y:\ nema marker, dok Z:\win11 ima profil [!Z_IMAGE_TYPE!/!Z_WIM_VERSION!] - zadrzavam Y:\!
-                    echo [%TIME%] IMP-112 BLOKADA: Y:\ bez taga vs Z:\win11=[!Z_IMAGE_TYPE!/!Z_WIM_VERSION!] - zadrzan izvorni medijum Y:\. >> "%WIS_LOG%" 2>nul
+                    echo [!] IMP-112 BLOKADA: Izvorni Y:\ nema marker, dok Z:\!NAS_WIN11_DIR! ima profil [!Z_IMAGE_TYPE!/!Z_WIM_VERSION!] - zadrzavam Y:\!
+                    echo [%TIME%] IMP-112 BLOKADA: Y:\ bez taga vs Z:\!NAS_WIN11_DIR!=[!Z_IMAGE_TYPE!/!Z_WIM_VERSION!] - zadrzan izvorni medijum Y:\. >> "%WIS_LOG%" 2>nul
                 )
             )
         )
@@ -235,36 +246,43 @@ if defined Z_READY (
         mountvol.exe Y: /D >nul 2>&1
         mountvol.exe Y: /P >nul 2>&1
         net.exe use Y: /delete /y >nul 2>&1
-        echo [*] Povezujem TrueNAS SMB 3.1.1 [\\truenas.servis\WIS\win11] na disk Y:\...
+        echo [*] Povezujem TrueNAS SMB 3.1.1 [\\truenas.servis\WIS\!NAS_WIN11_DIR!] na disk Y:\...
         if exist "X:\Windows\System32\WIS-ConnectNAS.cmd" (
-            call "X:\Windows\System32\WIS-ConnectNAS.cmd" Y:
+            call "X:\Windows\System32\WIS-ConnectNAS.cmd" Y: !NAS_WIN11_DIR!
         ) else if exist "%~dp0WIS-ConnectNAS.cmd" (
-            call "%~dp0WIS-ConnectNAS.cmd" Y:
+            call "%~dp0WIS-ConnectNAS.cmd" Y: !NAS_WIN11_DIR!
         )
         if not exist "Y:\sources\install.esd" if not exist "Y:\sources\install.wim" (
             ping.exe -n 2 127.0.0.1 >nul 2>&1
             if exist "X:\Windows\System32\WIS-ConnectNAS.cmd" (
-                call "X:\Windows\System32\WIS-ConnectNAS.cmd" Y:
+                call "X:\Windows\System32\WIS-ConnectNAS.cmd" Y: !NAS_WIN11_DIR!
             ) else if exist "%~dp0WIS-ConnectNAS.cmd" (
-                call "%~dp0WIS-ConnectNAS.cmd" Y:
+                call "%~dp0WIS-ConnectNAS.cmd" Y: !NAS_WIN11_DIR!
             )
         )
     )
 ) else (
-    echo [-] UPOZORENJE: TrueNAS SMB 3.1.1 nije dostupan - cuvam iVentoy virtualni disk kao fallback!
-    echo [%TIME%] TrueNAS nije dostupan - cuvam iVentoy disk na Y:. >> "%WIS_LOG%" 2>nul
+    if /I "!NAS_WIN11_DIR!"=="win11-staging" (
+        echo [-] STAGING: Z:\win11-staging nije pronadjen - bezbedno otkacinjem Z:\ i koristim Staging ISO na Y:\!
+        echo [%TIME%] STAGING: Z:\win11-staging ne postoji; otkacen Z:\ radi zastite od produkcijskog win11. >> "%WIS_LOG%" 2>nul
+        net.exe use Z: /delete /y >nul 2>&1
+    ) else (
+        echo [-] UPOZORENJE: TrueNAS SMB 3.1.1 nije dostupan - cuvam iVentoy virtualni disk kao fallback!
+        echo [%TIME%] TrueNAS nije dostupan - cuvam iVentoy disk na Y:. >> "%WIS_LOG%" 2>nul
+    )
 )
 
 :FinishAccelerate
 :: 6. Zavrsna verifikacija instalacionog medijuma
-if exist "Z:\win11\sources\install.esd" (
+if not defined NAS_WIN11_DIR set "NAS_WIN11_DIR=win11"
+if exist "Z:\!NAS_WIN11_DIR!\sources\install.esd" (
     echo =======================================================
-    echo  [+] USPEH: TrueNAS SMB 3.1.1 [Z:\win11\sources\install.esd] aktivan!
+    echo  [+] USPEH: TrueNAS SMB 3.1.1 [Z:\!NAS_WIN11_DIR!\sources\install.esd] aktivan!
     echo  [+] Podrzano do 20 istovremenih instalacija u paraleli!
     echo =======================================================
-) else if exist "Z:\win11\sources\install.wim" (
+) else if exist "Z:\!NAS_WIN11_DIR!\sources\install.wim" (
     echo =======================================================
-    echo  [+] USPEH: TrueNAS SMB 3.1.1 [Z:\win11\sources\install.wim] aktivan!
+    echo  [+] USPEH: TrueNAS SMB 3.1.1 [Z:\!NAS_WIN11_DIR!\sources\install.wim] aktivan!
     echo  [+] Podrzano do 20 istovremenih instalacija u paraleli!
     echo =======================================================
 ) else if exist "Y:\sources\install.esd" (
@@ -291,6 +309,7 @@ set "_TAG_FILE=%~1"
 set "_TAG_PREFIX=%~2"
 set "!_TAG_PREFIX!_IMAGE_TYPE="
 set "!_TAG_PREFIX!_WIM_VERSION="
+set "!_TAG_PREFIX!_CHANNEL=production"
 if not exist "!_TAG_FILE!" goto :eof
 set "_L1="
 set "_L2="
@@ -328,6 +347,18 @@ if /I "!_RAW_LINE:~0,11!"=="IMAGE_TYPE=" (
     set "_VAL=!_RAW_LINE:~11!"
     if /I "!_VAL!"=="preinstalled" set "!_TAG_PREFIX!_IMAGE_TYPE=preinstalled"
     if /I "!_VAL!"=="lean" set "!_TAG_PREFIX!_IMAGE_TYPE=lean"
+    if /I "!_VAL!"=="golden" set "!_TAG_PREFIX!_IMAGE_TYPE=golden"
+    if /I "!_VAL!"=="full" set "!_TAG_PREFIX!_IMAGE_TYPE=full"
+    if /I "!_VAL!"=="preinstalled-staging" set "!_TAG_PREFIX!_IMAGE_TYPE=preinstalled-staging"
+    if /I "!_VAL!"=="lean-staging" set "!_TAG_PREFIX!_IMAGE_TYPE=lean-staging"
+    if /I "!_VAL!"=="golden-staging" set "!_TAG_PREFIX!_IMAGE_TYPE=golden-staging"
+    if /I "!_VAL!"=="full-staging" set "!_TAG_PREFIX!_IMAGE_TYPE=full-staging"
+    goto :eof
+)
+if /I "!_RAW_LINE:~0,8!"=="CHANNEL=" (
+    set "_VAL=!_RAW_LINE:~8!"
+    if /I "!_VAL!"=="staging" set "!_TAG_PREFIX!_CHANNEL=staging"
+    if /I "!_VAL!"=="production" set "!_TAG_PREFIX!_CHANNEL=production"
     goto :eof
 )
 if /I "!_RAW_LINE:~0,12!"=="WIM_VERSION=" (

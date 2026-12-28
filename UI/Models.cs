@@ -2857,11 +2857,12 @@ namespace WIS.UI
             RefreshDeviceCardQr();
         }
 
-        public void UpdateServiceHubConnection(string hubUrl, string hubVersion, bool isConnected, string publicUrl = null)
+        public void UpdateServiceHubConnection(string hubUrl, string hubVersion, bool isConnected, string publicUrl = null, string channel = null)
         {
             ServiceHubConnected = isConnected;
+            bool isStaging = string.Equals((channel ?? "").Trim(), "staging", StringComparison.OrdinalIgnoreCase);
             ServiceHubIndicatorBrush = isConnected
-                ? CreateFrozenBrush(46, 204, 113)
+                ? (isStaging ? CreateFrozenBrush(245, 158, 11) : CreateFrozenBrush(46, 204, 113))
                 : CreateFrozenBrush(136, 136, 136);
 
             if (!string.IsNullOrWhiteSpace(hubVersion))
@@ -2874,14 +2875,13 @@ namespace WIS.UI
                 ServiceHubVersion = cleanVer;
             }
 
-            if (!string.IsNullOrEmpty(ServiceHubVersion))
-            {
-                ServiceHubFooterText = "ServiceHUB " + ServiceHubVersion;
-            }
-            else
-            {
-                ServiceHubFooterText = "ServiceHUB";
-            }
+            string baseFooter = !string.IsNullOrEmpty(ServiceHubVersion)
+                ? ("ServiceHUB " + ServiceHubVersion)
+                : "ServiceHUB";
+            ServiceHubFooterText = isStaging ? (baseFooter + " [STAGING / BETA]") : baseFooter;
+
+            string baseWisVer = "WIS v" + System.Reflection.Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
+            WisVersionFooterText = isStaging ? (baseWisVer + " [STAGING / BETA]") : baseWisVer;
 
             if (isConnected)
             {
