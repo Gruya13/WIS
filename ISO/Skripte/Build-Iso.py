@@ -127,11 +127,16 @@ def format_image_profile_tag(profile_data: Dict[str, Any]) -> str:
     """Generiše tekstualni sadržaj za \\WIS_IMAGE_PROFILE.tag čitljiv u WinPE cmd.exe (CRLF)."""
     img_type = sanitize_profile_tag_value(profile_data.get("image_type"), default="lean")
     wim_ver = sanitize_profile_tag_value(profile_data.get("wim_version"), default="unknown")
+    channel = sanitize_profile_tag_value(profile_data.get("channel"), default="production").lower()
+    if channel == "staging" and not img_type.lower().endswith("-staging"):
+        img_type = sanitize_profile_tag_value(f"{img_type}-staging", default="lean-staging")
     lines = [
         f"IMAGE_TYPE={img_type}",
         f"WIM_VERSION={wim_ver}",
-        f"PROFILE_SIGNATURE={img_type}|{wim_ver}",
     ]
+    if channel == "staging":
+        lines.append("CHANNEL=staging")
+    lines.append(f"PROFILE_SIGNATURE={img_type}|{wim_ver}")
     return "\r\n".join(lines) + "\r\n"
 
 
@@ -141,6 +146,7 @@ def detect_wim_image_profile(
     iso_profile: str = "lean",
     image_type_override: str = "auto",
     wim_version_override: Optional[str] = None,
+    channel: str = "production",
 ) -> Dict[str, Any]:
     """
     Određuje metapodatke profila slike (image_type, wim_version, preinstalled_apps)
@@ -198,6 +204,11 @@ def detect_wim_image_profile(
         raw_image_type = (iso_profile or "lean").strip().lower()
 
     image_type = sanitize_profile_tag_value(raw_image_type, default="lean")
+    norm_channel = sanitize_profile_tag_value(channel, default="production").lower()
+    if norm_channel not in ("production", "staging"):
+        norm_channel = "production"
+    if norm_channel == "staging" and not image_type.lower().endswith("-staging"):
+        image_type = sanitize_profile_tag_value(f"{image_type}-staging", default="lean-staging")
 
     if wim_version_override:
         raw_wim_ver = wim_version_override
@@ -219,6 +230,7 @@ def detect_wim_image_profile(
     return {
         "image_type": image_type,
         "wim_version": wim_version,
+        "channel": norm_channel,
         "iso_profile": (iso_profile or "lean").strip().lower(),
         "selected_image": selected_image,
         "preinstalled_apps": [str(a) for a in preinstalled_apps],
@@ -243,14 +255,17 @@ def read_target_build(project_root: Path) -> str:
     return "10.0.26200.8037"
 
 
-def get_default_output_path(project_root: Path, profile: str = "lean") -> Path:
+def get_default_output_path(project_root: Path, profile: str = "lean", channel: str = "production") -> Path:
     """
     Određuje podrazumevanu lokaciju za izlazni ISO fajl (podrazumevano ~/Downloads).
     U 'lean' profilu podrazumevani naziv je 'WIS-Win11-Pro-<build>-Lean.iso',
     dok je u 'full' profilu standardni 'WIS-Win11-Pro-<build>.iso'.
+    Za kanal 'staging' dodaje se sufiks '-Staging.iso'.
     """
     target_build = read_target_build(project_root)
     suffix = "-Lean" if profile == "lean" else ""
+    if (channel or "production").strip().lower() == "staging":
+        suffix += "-Staging"
     iso_name = f"WIS-Win11-Pro-{target_build}{suffix}.iso"
 
     host_downloads = os.environ.get("WIS_HOST_DOWNLOADS")
@@ -539,9 +554,13 @@ class IsoBuilder:
         skip_media_verify: bool = False,
         image_type: str = "auto",
         wim_version: Optional[str] = None,
+        channel: str = "production",
         **kwargs
     ):
         self.project_root = Path(project_root or PROJECT_ROOT).resolve()
+        self.channel = (channel or "production").strip().lower()
+        if self.channel not in ["production", "staging"]:
+            raise ValueError(f"Nepodržan kanal '{channel}'. Dozvoljeni kanali su 'production' i 'staging'.")
         self.profile = (profile or "lean").strip().lower()
         if self.profile not in ["lean", "full"]:
             raise ValueError(f"Nepodržan profil '{profile}'. Dozvoljeni profili su 'lean' i 'full'.")
@@ -549,8 +568,8 @@ class IsoBuilder:
         if self.image_format not in ["auto", "esd", "wim"]:
             raise ValueError(f"Nepodržan format slike '{image_format}'. Dozvoljeni formati su 'auto', 'esd' i 'wim'.")
         self.image_type_override = (image_type or "auto").strip().lower()
-        if self.image_type_override not in ["auto", "lean", "preinstalled", "full"]:
-            raise ValueError(f"Nepodržan tip slike '{image_type}'. Dozvoljeni su 'auto', 'lean', 'preinstalled' i 'full'.")
+        if self.image_type_override not in ["auto", "lean", "preinstalled", "full", "golden"]:
+            raise ValueError(f"Nepodržan tip slike '{image_type}'. Dozvoljeni su 'auto', 'lean', 'preinstalled', 'full' i 'golden'.")
         self.wim_version_override = wim_version
         self.no_prompt = no_prompt
         self.force = force
@@ -562,12 +581,14 @@ class IsoBuilder:
 
         # Određivanje finalne izlazne putanje
         if output_path is None:
-            self.output_path = get_default_output_path(self.project_root, profile=self.profile)
+            self.output_path = get_default_output_path(self.project_root, profile=self.profile, channel=self.channel)
         else:
             p = Path(output_path).expanduser().resolve()
             if p.is_dir() or str(p).endswith("/") or not str(p).endswith(".iso"):
                 target_build = read_target_build(self.project_root)
                 suffix = "-Lean" if self.profile == "lean" else ""
+                if self.channel == "staging":
+                    suffix += "-Staging"
                 self.output_path = p / f"WIS-Win11-Pro-{target_build}{suffix}.iso"
             else:
                 self.output_path = p
@@ -613,6 +634,7 @@ class IsoBuilder:
             iso_profile=self.profile,
             image_type_override=self.image_type_override,
             wim_version_override=self.wim_version_override,
+            channel=self.channel,
         )
 
     def write_image_profile_markers(
@@ -865,7 +887,7 @@ class IsoBuilder:
                 preview_spec.loader.exec_module(preview_module)
                 preview_module.verify_preview(self.project_root)
             else:
-                media.verify_media(self.project_root)
+                media.verify_media(self.project_root, channel=self.channel)
 
         def _log(msg: str):
             if log_cb:
@@ -950,6 +972,8 @@ class IsoBuilder:
 
         staging_dir = self._determine_staging_base()
 
+        volume_id = "WIS_STAGING" if self.channel == "staging" else "WIS_WIN11"
+
         # Konstrukcija komande za genisoimage / mkisofs (UDF 1.02/2.00 + UEFI 0xEF za iVentoy PXE i standardni Windows Setup)
         genisoimage_base_args = [
             "-udf",
@@ -965,7 +989,7 @@ class IsoBuilder:
             "-eltorito-alt-boot",
             "-e", efi_rel_path,
             "-no-emul-boot",
-            "-V", "WIS_WIN11",
+            "-V", volume_id,
             "-o", str(self.output_path),
             str(staging_dir)
         ]
@@ -985,7 +1009,7 @@ class IsoBuilder:
             "-eltorito-platform", "efi",
             "-b", efi_rel_path,
             "-no-emul-boot",
-            "-V", "WIS_WIN11",
+            "-V", volume_id,
             "-o", str(self.output_path),
             str(staging_dir)
         ]
@@ -1035,6 +1059,8 @@ class IsoBuilder:
                 "success": True,
                 "dry_run": True,
                 "profile": self.profile,
+                "channel": self.channel,
+                "volume_id": volume_id,
                 "image_format": self.image_format,
                 "selected_image": selected_image,
                 "image_type": image_profile_meta["image_type"],
@@ -1131,6 +1157,8 @@ class IsoBuilder:
                 "success": True,
                 "dry_run": False,
                 "profile": self.profile,
+                "channel": self.channel,
+                "volume_id": volume_id,
                 "image_format": self.image_format,
                 "selected_image": selected_image,
                 "image_type": image_profile_meta["image_type"],
@@ -1236,10 +1264,17 @@ Primeri korišćenja:
     )
 
     parser.add_argument(
+        "--channel",
+        choices=["production", "staging"],
+        default="production",
+        help="Kanal ISO slike: 'production' (Stable ISO, Volume ID WIS_WIN11) ili 'staging' (Staging ISO, Volume ID WIS_STAGING, sufiks -Staging.iso, CHANNEL=staging)"
+    )
+
+    parser.add_argument(
         "--image-type",
-        choices=["auto", "lean", "preinstalled", "full"],
+        choices=["auto", "lean", "preinstalled", "full", "golden"],
         default="auto",
-        help="IMP-112 tip slike za \\sources\\wis-image-profile.json i \\WIS_IMAGE_PROFILE.tag ('auto' detektuje iz WIM-a ili profila, ili eksplicitno 'preinstalled'/'lean'/'full')"
+        help="IMP-112 tip slike za \\sources\\wis-image-profile.json i \\WIS_IMAGE_PROFILE.tag ('auto' detektuje iz WIM-a ili profila, ili eksplicitno 'golden'/'preinstalled'/'lean'/'full')"
     )
 
     parser.add_argument(
@@ -1281,7 +1316,8 @@ def main():
         staging_dir=args.staging_dir,
         skip_media_verify=args.skip_media_verify,
         image_type=args.image_type,
-        wim_version=args.wim_version
+        wim_version=args.wim_version,
+        channel=args.channel,
     )
 
     try:

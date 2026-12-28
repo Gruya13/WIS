@@ -340,3 +340,73 @@ class ReleasePipelineTests(unittest.TestCase):
                 bundle_st, st_cache, '3.6.0', self.commit, self.key, self.staging_public,
                 min_launcher_version='3.1.0', channel='staging',
             )
+
+    def test_prepare_media_staging_channel_and_build_iso_markers(self):
+        # Pripremi staging javni ključ u test workspace-u
+        shutil.copy2(self.staging_public, self.workspace / 'Launcher/trusted_public_key.staging.xml')
+        bundle_st = self._make_v310_bundle('bundle_media_staging', '3.6.0')
+        st_cache = self.workspace / 'media_staging_cache'
+        st_meta = publish_release(
+            bundle_st, st_cache, '3.6.0', self.commit, self.staging_key, self.staging_public,
+            min_launcher_version='3.1.0', channel='staging',
+        )
+        st_release_dir = st_cache / 'releases' / st_meta['release_id']
+
+        # Prod manifest (v2) mora biti odbijen na staging prepare_media
+        with self.assertRaises(ReleaseError):
+            self.media.prepare_media(self.root, self.release_dir, channel='staging')
+
+        # Validan staging manifest (v3) prolazi i upisuje channel="staging" u atestaciju
+        att = self.media.prepare_media(self.root, st_release_dir, channel='staging')
+        self.assertEqual(att.get('channel'), 'staging')
+        self.assertEqual(self.media.verify_media(self.root, channel='staging')['channel'], 'staging')
+
+        # Unakrsna verify_media provera mora pasti
+        with self.assertRaises(ReleaseError):
+            self.media.verify_media(self.root, channel='production')
+
+        # Build-Iso.py staging tag, naziv i Volume ID
+        build_iso = load_script('Build-Iso')
+        prof = build_iso.detect_wim_image_profile(
+            self.root, selected_image='install.esd', iso_profile='lean',
+            image_type_override='golden', wim_version_override='26200.8037-golden',
+            channel='staging',
+        )
+        self.assertEqual(prof['channel'], 'staging')
+        self.assertEqual(prof['image_type'], 'golden-staging')
+        tag = build_iso.format_image_profile_tag(prof)
+        self.assertIn('IMAGE_TYPE=golden-staging\r\n', tag)
+        self.assertIn('CHANNEL=staging\r\n', tag)
+        self.assertIn('PROFILE_SIGNATURE=golden-staging|26200.8037-golden\r\n', tag)
+
+        out_path = build_iso.get_default_output_path(self.root, profile='full', channel='staging')
+        self.assertTrue(out_path.name.endswith('-Staging.iso'), out_path.name)
+        builder = build_iso.IsoBuilder(
+            project_root=self.root, output_path=self.workspace / 'out',
+            profile='lean', channel='staging', dry_run=True, skip_media_verify=True,
+        )
+        self.assertTrue(builder.output_path.name.endswith('-Staging.iso'), builder.output_path.name)
+        build_iso_src = (ROOT / 'ISO' / 'Skripte' / 'Build-Iso.py').read_text(encoding='utf-8')
+        self.assertIn('volume_id = "WIS_STAGING" if self.channel == "staging" else "WIS_WIN11"', build_iso_src)
+
+    def test_firstlogon_setupcomplete_and_winpe_staging_isolation(self):
+        first_logon = (ROOT / 'ISO' / 'FirstLogon.ps1').read_text(encoding='utf-8')
+        self.assertIn("$localChannel = 'production'", first_logon)
+        self.assertIn("[IMP-125c] Detektovan Channel=staging — preskacem prod NAS ClientToken sync.", first_logon)
+        self.assertIn("elseif (-not $localHasToken)", first_logon)
+
+        setup_complete = (ROOT / 'ISO' / 'SetupComplete.ps1').read_text(encoding='utf-8')
+        self.assertIn("Channel     = 'production'", setup_complete)
+        self.assertIn("http://192.168.170.254:8081", setup_complete)
+        self.assertIn("$req.Headers.Add('X-Environment', $hubCfg.Channel)", setup_complete)
+        self.assertIn("$req.Headers.Add('X-Client-System', 'wis')", setup_complete)
+
+        acc_pe = (ROOT / 'ISO' / 'WIS-AcceleratePE.cmd').read_text(encoding='utf-8')
+        self.assertIn('set "NAS_WIN11_DIR=win11-staging"', acc_pe)
+        self.assertIn('call "X:\\Windows\\System32\\WIS-ConnectNAS.cmd" Y: !NAS_WIN11_DIR!', acc_pe)
+        self.assertIn('Z:\\win11-staging nije pronadjen', acc_pe)
+
+        conn_nas = (ROOT / 'ISO' / 'WIS-ConnectNAS.cmd').read_text(encoding='utf-8')
+        self.assertIn('set "NAS_WIN11_SUB=%~2"', conn_nas)
+        self.assertIn('find.exe /I "CHANNEL=staging" "Y:\\WIS_IMAGE_PROFILE.tag"', conn_nas)
+        self.assertIn('\\\\truenas.servis\\!NAS_SHARE!\\!NAS_WIN11_SUB!', conn_nas)

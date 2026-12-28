@@ -42,14 +42,30 @@ def promote_directory(stage, target, backups, prefix):
         raise
 
 
-def verify_media(root):
+def _resolve_public_key_for_channel(root, channel):
+    ch = str(channel or 'production').strip().lower()
+    if ch not in ('production', 'staging'):
+        raise ReleaseError('Nepoznat kanal medijuma: ' + repr(channel))
+    rel = ('Launcher/trusted_public_key.staging.xml'
+           if ch == 'staging'
+           else 'Launcher/trusted_public_key.xml')
+    return ch, Path(root).parent / rel
+
+
+def verify_media(root, channel=None):
     root = Path(root)
     attestation = json.loads((root / '.wis-media-attestation.json').read_text())
     if attestation['source_commit'] != current_commit(root):
         raise ReleaseError('OEM medijum ne odgovara trenutnom source commit-u.')
+    att_channel = str(attestation.get('channel') or 'production').strip().lower()
+    if channel is not None and str(channel).strip().lower() != att_channel:
+        raise ReleaseError(
+            'Kanal OEM medijuma (%s) ne odgovara traženom kanalu (%s).' % (att_channel, channel)
+        )
+    ch, pub_key = _resolve_public_key_for_channel(root, att_channel)
     release = Path(attestation['release_dir'])
     meta = verify_release(release / 'wis-payload.zip', release / 'payload_meta.json',
-                          root.parent / 'Launcher/trusted_public_key.xml')
+                          pub_key, expected_channel=ch)
     if meta.get('source_commit') != attestation['source_commit']:
         raise ReleaseError('Potpisano izdanje ne odgovara source commit-u.')
     prefix = 'sources/$OEM$/$1/setup/'
@@ -78,14 +94,15 @@ def verify_media(root):
     return attestation
 
 
-def prepare_media(root, release_dir, wifi_config=None):
+def prepare_media(root, release_dir, wifi_config=None, channel='production'):
     root, release_dir = Path(root), Path(release_dir)
+    ch, pub_key = _resolve_public_key_for_channel(root, channel)
     wifi_data = Path(wifi_config).read_bytes() if wifi_config else None
     if wifi_data is not None and len(wifi_data) > 64 * 1024:
         raise ReleaseError('Servisni Wi-Fi config je prevelik.')
     commit = current_commit(root)
     meta = verify_release(release_dir / 'wis-payload.zip', release_dir / 'payload_meta.json',
-                          root.parent / 'Launcher/trusted_public_key.xml')
+                          pub_key, expected_channel=ch)
     if meta.get('source_commit') != commit:
         raise ReleaseError('Izdanje ne odgovara trenutnom Git commit-u.')
     target = root / 'sources/$OEM$/$1/setup'
@@ -127,22 +144,24 @@ def prepare_media(root, release_dir, wifi_config=None):
     files.update({p.relative_to(root).as_posix(): sha256(p) for p in scripts.iterdir()
                   if p.is_file() and p.suffix in ('.ps1', '.cmd', '.bat')})
     files['WIS.Launcher.exe'] = sha256(root / 'WIS.Launcher.exe')
-    attestation = {'source_commit': commit, 'release_id': meta['release_id'],
+    attestation = {'source_commit': commit, 'release_id': meta['release_id'], 'channel': ch,
                    'release_dir': str(release_dir.resolve()), 'wifi_config': bool(wifi_config), 'files': files}
     (root / '.wis-media-attestation.json').write_text(json.dumps(attestation, indent=2) + '\n')
-    return verify_media(root)
+    return verify_media(root, channel=ch)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--release-dir', type=Path)
+    parser.add_argument('--channel', choices=('production', 'staging'), default='production',
+                        help='Kanal OEM medijuma (production ili staging).')
     parser.add_argument('--wifi-config', type=Path, help='Lokalan servisni config; nikada se ne potpisuje kao payload.')
     parser.add_argument('--verify-only', action='store_true')
     args = parser.parse_args()
     if args.verify_only:
-        info = verify_media(ROOT)
+        info = verify_media(ROOT, channel=args.channel)
     elif args.release_dir:
-        info = prepare_media(ROOT, args.release_dir, args.wifi_config)
+        info = prepare_media(ROOT, args.release_dir, args.wifi_config, channel=args.channel)
     else:
         parser.error('--release-dir je obavezan za pripremu.')
     print('[PASS] OEM medijum vezan za ' + info['source_commit'])

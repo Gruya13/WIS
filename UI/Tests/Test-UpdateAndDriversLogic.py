@@ -466,9 +466,11 @@ class TestUpdateAndDriversLogic(unittest.TestCase):
         self.assertIn("_phase3AutoRetryCount", main_cs)
         self.assertIn("try { proc.WaitForExit(); } catch { }", main_cs)
 
-        # BAG-16: AppTitle 3.5.6 i Sync-Versions.py podrska
-        self.assertIn('"WIS v3.5.6 - Windows Installation Assistant"', loc_cs)
-        self.assertIn('"WIS v3.5.6 - 视窗系统自动化安装助手"', loc_cs)
+        # BAG-16: AppTitle prati version.json i Sync-Versions.py podrsku
+        import json
+        root_ver = json.loads((ROOT / "version.json").read_text(encoding="utf-8"))["version"]
+        self.assertIn(f'"WIS v{root_ver} - Windows Installation Assistant"', loc_cs)
+        self.assertIn(f'"WIS v{root_ver} - 视窗系统自动化安装助手"', loc_cs)
         self.assertIn("UI/LocalizationService.cs", sync_py)
 
     def test_15_wis_task_258_driver_pool_client_integration(self):
