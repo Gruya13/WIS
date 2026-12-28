@@ -114,11 +114,13 @@ jobs:
         id: pkg
         run: |
           set -euo pipefail
+          # CI runner nema gitignored ISO/sources/$OEM$/$1/setup/Drivers/Net (145 MB), koji je već ugrađen u ISO sliku
           python3 ISO/Skripte/Release-WIS.py publish \
             --channel staging \
             --build-dir "$RUNNER_TEMP/win-build" \
             --cache-dir "$RUNNER_TEMP/release-cache" \
             --private-key "$RUNNER_TEMP/signing.pem" \
+            --skip-network-drivers \
             --skip-vm-validation \
             --waive-reason "GitHub Actions automatski staging release build ${{ github.sha }}"
           REL_ID=$(python3 -c "import json; print(json.load(open('$RUNNER_TEMP/release-cache/current.json'))['release_id'])")
@@ -231,11 +233,13 @@ jobs:
         id: pkg
         run: |
           set -euo pipefail
+          # CI runner nema gitignored ISO/sources/$OEM$/$1/setup/Drivers/Net (145 MB), koji je već ugrađen u ISO sliku
           python3 ISO/Skripte/Release-WIS.py publish \
             --channel production \
             --build-dir "$RUNNER_TEMP/win-build" \
             --cache-dir "$RUNNER_TEMP/release-cache" \
             --private-key "$RUNNER_TEMP/signing.pem" \
+            --skip-network-drivers \
             --skip-vm-validation \
             --waive-reason "GitHub Actions automatski production release build ${{ github.sha }}"
           REL_ID=$(python3 -c "import json; print(json.load(open('$RUNNER_TEMP/release-cache/current.json'))['release_id'])")

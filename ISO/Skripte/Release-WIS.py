@@ -18,7 +18,7 @@ def git(*args):
     return subprocess.check_output(['git', '-C', str(ROOT), *args], text=True).strip()
 
 
-def prepare_bundle(build_dir, bundle, commit):
+def prepare_bundle(build_dir, bundle, commit, skip_network_drivers=False):
     receipt = json.loads((build_dir / 'build-attestation.json').read_text(encoding='utf-8-sig'))
     if receipt.get('source_commit') != commit or receipt.get('windows_powershell') != '5.1':
         raise ReleaseError('Build potvrda ne odgovara commit-u ili Windows PowerShell 5.1.')
@@ -62,15 +62,18 @@ def prepare_bundle(build_dir, bundle, commit):
         shutil.copy2((ROOT if name == 'version.json' else ISO_ROOT) / name, bundle / name)
     shutil.copy2(ISO_ROOT / 'Provera_autopilota.ps1', bundle / 'Skripte/Provera_autopilota.ps1')
     # Zadrži mrežni bootstrap na novom medijumu; svaki resurs je zaključan u Git-u.
-    resources = json.loads((ISO_ROOT / 'resources/network-drivers.json').read_text())
-    source_dir = ISO_ROOT / resources['source']
-    for name, expected in resources['files'].items():
-        source = source_dir / safe_name(name)
-        if source.is_symlink() or sha256(source) != expected:
-            raise ReleaseError('Mrežni resurs ne odgovara resource lock-u: ' + name)
-        dest = bundle / 'Drivers/Net' / name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, dest)
+    # Na CI runnerima bez gitignored Drivers/Net foldera dozvoljeno je eksplicitno preskakanje
+    # (--skip-network-drivers), jer su drajveri već ugrađeni u ISO i nisu obavezni za OTA payload.
+    if not skip_network_drivers:
+        resources = json.loads((ISO_ROOT / 'resources/network-drivers.json').read_text())
+        source_dir = ISO_ROOT / resources['source']
+        for name, expected in resources['files'].items():
+            source = source_dir / safe_name(name)
+            if source.is_symlink() or sha256(source) != expected:
+                raise ReleaseError('Mrežni resurs ne odgovara resource lock-u: ' + name)
+            dest = bundle / 'Drivers/Net' / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, dest)
     # Build potvrda je deo potpisanog sadržaja. Servisne tajne nisu payload.
     shutil.copy2(build_dir / 'build-attestation.json', bundle / 'build-attestation.json')
 
@@ -86,6 +89,8 @@ def main():
                        help='PASS zapis namenske Windows VM za isti source commit.')
     build.add_argument('--skip-vm-validation', action='store_true',
                        help='Eksplicitno preskače VM validaciju (zapisuje WAIVED_BY_OPERATOR sa restart_verified=false i anti_leak_verified=false; ručna provera na uređaju).')
+    build.add_argument('--skip-network-drivers', action='store_true',
+                       help='Preskače pakovanje gitignored Drivers/Net drajvera (namenjeno za CI OTA release gde su drajveri već u ISO slici).')
     build.add_argument('--channel', choices=('production', 'staging'), default='production',
                        help='Kanal izdanja (production koristi v2/prod ključ, staging v3/staging ključ).')
     build.add_argument('--waive-reason',
@@ -135,7 +140,8 @@ def main():
         version = versions['version']
         with tempfile.TemporaryDirectory(prefix='wis-bundle-') as d:
             bundle = Path(d)
-            prepare_bundle(args.build_dir.resolve(), bundle, commit)
+            prepare_bundle(args.build_dir.resolve(), bundle, commit,
+                           skip_network_drivers=args.skip_network_drivers)
             if vm_waived_data is not None:
                 (bundle / 'vm-validation.json').write_text(
                     json.dumps(vm_waived_data, indent=2, ensure_ascii=False) + '\n',
