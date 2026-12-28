@@ -1367,8 +1367,11 @@ namespace WIS.UI
                 req.Method = "GET";
                 req.Timeout = 400;
                 req.ReadWriteTimeout = 400;
-                req.Headers.Add("X-Environment", Channel);
-                req.Headers.Add("X-Client-System", "wis");
+                Dictionary<string, string> probeHeaders = BuildClientAuthHeaders();
+                foreach (KeyValuePair<string, string> kv in probeHeaders)
+                {
+                    req.Headers.Add(kv.Key, kv.Value);
+                }
                 using (var resp = (HttpWebResponse)req.GetResponse())
                 {
                     int code = (int)resp.StatusCode;
@@ -4378,8 +4381,11 @@ namespace WIS.UI
                     req.Method = "GET";
                     req.Timeout = 2500;
                     req.ReadWriteTimeout = 2500;
-                    req.Headers.Add("X-Environment", Channel);
-                    req.Headers.Add("X-Client-System", "wis");
+                    Dictionary<string, string> benchHeaders = BuildClientAuthHeaders();
+                    foreach (KeyValuePair<string, string> kv in benchHeaders)
+                    {
+                        req.Headers.Add(kv.Key, kv.Value);
+                    }
                     string body = null;
                     using (var resp = (HttpWebResponse)req.GetResponse())
                     {

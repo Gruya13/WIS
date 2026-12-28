@@ -54,6 +54,6 @@ jobs:
       - run: python ISO/Skripte/Verify-CSharpSyntax.py
       - run: python Launcher/Tests/run_tests.py
       - run: python -m unittest UI/Tests/Test-VersionSources.py UI/Tests/Test-ReleasePipeline.py UI/Tests/Test-HwTestLogic.py UI/Tests/Test-AutopilotPreOobeCache.py UI/Tests/Test-UpdateAndDriversLogic.py UI/Tests/Test-LocalizationParity.py UI/Tests/Test-V355UiAndRemoteCommands.py UI/Tests/Test-V356UiAndHwTest.py
-      - run: git diff --check
+      - run: git show --check --format="" HEAD
 # Restart/cleanup harness runs only inside a dedicated disposable Windows VM.
 # Hosted CI above never runs the installer or modifies WLAN profiles.
