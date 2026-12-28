@@ -18,15 +18,112 @@ namespace WIS.Launcher
     /// </summary>
     public static class HubDiscovery
     {
-        private const int UDP_PORT = 8888;
-        private const int DEFAULT_HTTP_PORT = 8080;
+        private const int PROD_UDP_PORT = 8888;
+        private const int PROD_HTTP_PORT = 8080;
+        private const int STAGING_UDP_PORT = 8889;
+        private const int STAGING_HTTP_PORT = 8081;
+
+        private sealed class HubIniConfig
+        {
+            public string Channel = "production";
+            public string ExplicitUrl = "";
+            public string ServerHosts = "";
+            public int HttpPort = 0;
+            public int DiscoveryPort = 0;
+        }
+
+        private static HubIniConfig LoadIniConfig()
+        {
+            HubIniConfig cfg = new HubIniConfig();
+            string iniPath = WifiHelper.FindWifiConfigFile();
+            if (string.IsNullOrEmpty(iniPath) || !File.Exists(iniPath))
+            {
+                cfg.Channel = PayloadManager.ActiveChannel;
+                return cfg;
+            }
+
+            try
+            {
+                string[] lines = File.ReadAllLines(iniPath, Encoding.UTF8);
+                string currentSection = "";
+
+                foreach (string rawLine in lines)
+                {
+                    string line = rawLine.Trim();
+                    if (string.IsNullOrEmpty(line) || line.StartsWith("#") || line.StartsWith(";"))
+                        continue;
+
+                    if (line.StartsWith("[") && line.EndsWith("]"))
+                    {
+                        currentSection = line.Substring(1, line.Length - 2).Trim();
+                        continue;
+                    }
+
+                    int eqIdx = line.IndexOf('=');
+                    if (eqIdx > 0 && currentSection.Equals("ServisHub", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string key = line.Substring(0, eqIdx).Trim();
+                        string val = line.Substring(eqIdx + 1).Trim();
+
+                        if (key.Equals("Channel", StringComparison.OrdinalIgnoreCase))
+                            cfg.Channel = val.Trim().ToLowerInvariant() == "staging" ? "staging" : "production";
+                        else if (key.Equals("Url", StringComparison.OrdinalIgnoreCase))
+                            cfg.ExplicitUrl = val;
+                        else if (key.Equals("ServerHost", StringComparison.OrdinalIgnoreCase))
+                            cfg.ServerHosts = val;
+                        else if (key.Equals("ServerPort", StringComparison.OrdinalIgnoreCase))
+                        {
+                            int p;
+                            if (int.TryParse(val, out p) && p > 0) cfg.HttpPort = p;
+                        }
+                        else if (key.Equals("DiscoveryPort", StringComparison.OrdinalIgnoreCase))
+                        {
+                            int dp;
+                            if (int.TryParse(val, out dp) && dp > 0) cfg.DiscoveryPort = dp;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            PayloadManager.ActiveChannel = cfg.Channel;
+            return cfg;
+        }
+
+        private static int EffectiveUdpPort(HubIniConfig cfg)
+        {
+            if (cfg.DiscoveryPort > 0) return cfg.DiscoveryPort;
+            return cfg.Channel == "staging" ? STAGING_UDP_PORT : PROD_UDP_PORT;
+        }
+
+        private static int EffectiveHttpPort(HubIniConfig cfg)
+        {
+            if (cfg.HttpPort > 0) return cfg.HttpPort;
+            return cfg.Channel == "staging" ? STAGING_HTTP_PORT : PROD_HTTP_PORT;
+        }
 
         public static string DiscoverHubUrl(Action<string> statusCallback)
         {
-            if (statusCallback != null) statusCallback("Slanje UDP broadcasta za ServisHub (port 8888)...");
+            HubIniConfig cfg = LoadIniConfig();
+            string channel = cfg.Channel;
+            int udpPort = EffectiveUdpPort(cfg);
+            int httpPort = EffectiveHttpPort(cfg);
+
+            // 0. Ako je u Wifi-Servis.ini eksplicitno zadat [ServisHub] Url=...
+            if (!string.IsNullOrEmpty(cfg.ExplicitUrl))
+            {
+                string explicitResult = cfg.ExplicitUrl.Trim().TrimEnd('/');
+                if (ValidateHubEndpoint(explicitResult, channel))
+                {
+                    if (statusCallback != null) statusCallback(string.Format("ServisHub ({0}) kandidat iz Wifi-Servis.ini Url: {1}", channel, explicitResult));
+                    return explicitResult;
+                }
+            }
+
+            if (statusCallback != null) statusCallback(string.Format("Slanje UDP broadcasta za ServisHub [{0}] (port {1})...", channel, udpPort));
 
             // 1. Pokusaj preko UDP broadcasta
-            string udpResult = TryUdpBroadcast(statusCallback);
+            string udpResult = TryUdpBroadcast(statusCallback, channel, udpPort, httpPort);
             if (!string.IsNullOrEmpty(udpResult))
             {
                 if (statusCallback != null) statusCallback("ServisHub kandidat pronađen preko UDP-a: " + udpResult);
@@ -35,15 +132,15 @@ namespace WIS.Launcher
 
             // 2. Fallback na Default Gateway
             if (statusCallback != null) statusCallback("Traženje Default Gateway adrese...");
-            string gwResult = TryDefaultGateway(statusCallback);
+            string gwResult = TryDefaultGateway(statusCallback, channel, httpPort);
             if (!string.IsNullOrEmpty(gwResult))
             {
                 if (statusCallback != null) statusCallback("ServisHub kandidat pronađen na Gateway-u: " + gwResult);
                 return gwResult;
             }
 
-            // 3. Fallback na Wifi-Servis.ini [ServisHub] konfiguraciju
-            string iniResult = TryIniConfig(statusCallback);
+            // 3. Fallback na Wifi-Servis.ini [ServisHub] ServerHost konfiguraciju
+            string iniResult = TryIniHostsConfig(cfg, channel, httpPort);
             if (!string.IsNullOrEmpty(iniResult))
             {
                 if (statusCallback != null) statusCallback("ServisHub kandidat pronađen iz Wifi-Servis.ini: " + iniResult);
@@ -54,8 +151,8 @@ namespace WIS.Launcher
             string[] knownNasIps = new string[] { "192.168.170.254", "192.168.88.50", "192.168.180.50", "192.168.170.188" };
             foreach (string ip in knownNasIps)
             {
-                string candidate = string.Format("http://{0}:{1}", ip, DEFAULT_HTTP_PORT);
-                if (ValidateHubEndpoint(candidate))
+                string candidate = string.Format("http://{0}:{1}", ip, httpPort);
+                if (ValidateHubEndpoint(candidate, channel))
                 {
                     if (statusCallback != null) statusCallback("ServisHub kandidat pronađen na NAS adresi: " + candidate);
                     return candidate;
@@ -63,10 +160,10 @@ namespace WIS.Launcher
             }
 
             // 5. Fallback na localhost (lokalno testiranje)
-            string localResult = TryProbeHub("http://127.0.0.1:8080");
-            if (!string.IsNullOrEmpty(localResult))
+            string localCandidate = string.Format("http://127.0.0.1:{0}", httpPort);
+            if (ValidateHubEndpoint(localCandidate, channel))
             {
-                return localResult;
+                return localCandidate;
             }
 
             return null;
@@ -86,7 +183,21 @@ namespace WIS.Launcher
             return "192.168.170.254";
         }
 
-        private static string TryUdpBroadcast(Action<string> statusCallback)
+        private static bool IsUdpOfferAllowedForChannel(string resp, string expectedChannel)
+        {
+            if (string.IsNullOrEmpty(resp) || !resp.Contains("GWADT_HUB_OFFER"))
+                return false;
+            Match envMatch = Regex.Match(resp, @"\benv=([a-zA-Z0-9_-]+)", RegexOptions.IgnoreCase);
+            string offerEnv = envMatch.Success ? envMatch.Groups[1].Value.Trim().ToLowerInvariant() : "";
+            if (string.Equals(expectedChannel, "staging", StringComparison.OrdinalIgnoreCase))
+            {
+                return offerEnv == "staging";
+            }
+            // Na produkciji odbij eksplicitni staging offer
+            return offerEnv != "staging";
+        }
+
+        private static string TryUdpBroadcast(Action<string> statusCallback, string expectedChannel, int udpPort, int defaultHttpPort)
         {
             for (int attempt = 1; attempt <= 2; attempt++)
             {
@@ -97,12 +208,11 @@ namespace WIS.Launcher
                         client.EnableBroadcast = true;
                         client.Client.ReceiveTimeout = 1500;
 
-                        byte[] reqData = Encoding.UTF8.GetBytes(string.Format("GWADT_DISCOVER client={0}", Environment.MachineName));
-                        IPEndPoint broadcastEp = new IPEndPoint(IPAddress.Broadcast, UDP_PORT);
+                        byte[] reqData = Encoding.UTF8.GetBytes(string.Format("GWADT_DISCOVER client={0} env={1}", Environment.MachineName, expectedChannel));
+                        IPEndPoint broadcastEp = new IPEndPoint(IPAddress.Broadcast, udpPort);
 
                         client.Send(reqData, reqData.Length, broadcastEp);
 
-                        // Pokusaj i subnet broadcast adrese ako su dostupne
                         try
                         {
                             foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
@@ -118,9 +228,9 @@ namespace WIS.Launcher
                                             byte[] subBroadcast = new byte[4];
                                             for (int i = 0; i < 4; i++)
                                                 subBroadcast[i] = (byte)(ipBytes[i] | (maskBytes[i] ^ 255));
-                                            
+
                                             IPAddress subBcAddr = new IPAddress(subBroadcast);
-                                            client.Send(reqData, reqData.Length, new IPEndPoint(subBcAddr, UDP_PORT));
+                                            client.Send(reqData, reqData.Length, new IPEndPoint(subBcAddr, udpPort));
                                         }
                                     }
                                 }
@@ -132,9 +242,9 @@ namespace WIS.Launcher
                         byte[] respBytes = client.Receive(ref remoteEp);
                         string resp = Encoding.UTF8.GetString(respBytes).Trim();
 
-                        if (resp.Contains("GWADT_HUB_OFFER"))
+                        if (IsUdpOfferAllowedForChannel(resp, expectedChannel))
                         {
-                            int port = DEFAULT_HTTP_PORT;
+                            int port = defaultHttpPort;
                             Match m = Regex.Match(resp, @"port=(\d+)");
                             if (m.Success)
                             {
@@ -144,8 +254,7 @@ namespace WIS.Launcher
                             string hubIp = remoteEp.Address.ToString();
                             string hubUrl = string.Format("http://{0}:{1}", hubIp, port);
 
-                            // Brza provera dostupnosti HTTP kandidata (ne potvrđuje autentičnost paketa)
-                            if (ValidateHubEndpoint(hubUrl))
+                            if (ValidateHubEndpoint(hubUrl, expectedChannel))
                             {
                                 return hubUrl;
                             }
@@ -161,10 +270,14 @@ namespace WIS.Launcher
             return null;
         }
 
-        private static string TryDefaultGateway(Action<string> statusCallback)
+        private static string TryDefaultGateway(Action<string> statusCallback, string expectedChannel, int httpPort)
         {
             try
             {
+                int[] testPorts = (expectedChannel == "staging")
+                    ? new int[] { httpPort }
+                    : new int[] { httpPort, 8000 };
+
                 foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
                 {
                     if (ni.OperationalStatus != OperationalStatus.Up) continue;
@@ -176,11 +289,10 @@ namespace WIS.Launcher
                             string gwIp = gw.Address.ToString();
                             if (gwIp == "0.0.0.0") continue;
 
-                            int[] testPorts = new int[] { 8080, 8000 };
                             foreach (int port in testPorts)
                             {
                                 string candidateUrl = string.Format("http://{0}:{1}", gwIp, port);
-                                if (ValidateHubEndpoint(candidateUrl))
+                                if (ValidateHubEndpoint(candidateUrl, expectedChannel))
                                 {
                                     return candidateUrl;
                                 }
@@ -193,58 +305,23 @@ namespace WIS.Launcher
             return null;
         }
 
-        private static string TryIniConfig(Action<string> statusCallback)
+        private static string TryIniHostsConfig(HubIniConfig cfg, string expectedChannel, int httpPort)
         {
-            string iniPath = WifiHelper.FindWifiConfigFile();
-            if (string.IsNullOrEmpty(iniPath) || !File.Exists(iniPath)) return null;
+            if (cfg == null || string.IsNullOrEmpty(cfg.ServerHosts)) return null;
 
             try
             {
-                string[] lines = File.ReadAllLines(iniPath);
-                string currentSection = "";
-                string serverHosts = "";
-                int serverPort = 8080;
-
-                foreach (string rawLine in lines)
+                string[] hosts = cfg.ServerHosts.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+                foreach (string h in hosts)
                 {
-                    string line = rawLine.Trim();
-                    if (string.IsNullOrEmpty(line) || line.StartsWith("#") || line.StartsWith(";"))
+                    string host = h.Trim();
+                    if (host.Equals("auto", StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(host))
                         continue;
 
-                    if (line.StartsWith("[") && line.EndsWith("]"))
+                    string candidateUrl = string.Format("http://{0}:{1}", host, httpPort);
+                    if (ValidateHubEndpoint(candidateUrl, expectedChannel))
                     {
-                        currentSection = line.Substring(1, line.Length - 2).Trim();
-                        continue;
-                    }
-
-                    int eqIdx = line.IndexOf('=');
-                    if (eqIdx > 0)
-                    {
-                        string key = line.Substring(0, eqIdx).Trim();
-                        string val = line.Substring(eqIdx + 1).Trim();
-
-                        if (currentSection.Equals("ServisHub", StringComparison.OrdinalIgnoreCase))
-                        {
-                            if (key.Equals("ServerHost", StringComparison.OrdinalIgnoreCase)) serverHosts = val;
-                            else if (key.Equals("ServerPort", StringComparison.OrdinalIgnoreCase)) int.TryParse(val, out serverPort);
-                        }
-                    }
-                }
-
-                if (!string.IsNullOrEmpty(serverHosts))
-                {
-                    string[] hosts = serverHosts.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
-                    foreach (string h in hosts)
-                    {
-                        string host = h.Trim();
-                        if (host.Equals("auto", StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(host))
-                            continue;
-
-                        string candidateUrl = string.Format("http://{0}:{1}", host, serverPort);
-                        if (ValidateHubEndpoint(candidateUrl))
-                        {
-                            return candidateUrl;
-                        }
+                        return candidateUrl;
                     }
                 }
             }
@@ -252,20 +329,68 @@ namespace WIS.Launcher
             return null;
         }
 
-        private static string TryProbeHub(string baseUrl)
+        private static bool CheckEndpointEnvironment(string baseUrl, string expectedChannel, out bool endpointReachable)
         {
-            if (ValidateHubEndpoint(baseUrl))
-                return baseUrl;
-            return null;
+            endpointReachable = false;
+            string[] statusPaths = new string[] { "/api/status", "/api/health" };
+            foreach (string relPath in statusPaths)
+            {
+                try
+                {
+                    string statusUrl = baseUrl.TrimEnd('/') + relPath;
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(statusUrl);
+                    req.Method = "GET";
+                    req.Timeout = 1500;
+                    req.ReadWriteTimeout = 1500;
+                    req.Headers.Add("X-Environment", expectedChannel);
+                    req.Headers.Add("X-Client-System", "wis");
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    {
+                        if (resp.StatusCode == HttpStatusCode.OK)
+                        {
+                            endpointReachable = true;
+                            using (Stream stream = resp.GetResponseStream())
+                            {
+                                if (stream != null)
+                                {
+                                    using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
+                                    {
+                                        string body = reader.ReadToEnd();
+                                        Match mEnv = Regex.Match(body, "\"environment\"\\s*:\\s*\"([^\"]+)\"", RegexOptions.IgnoreCase);
+                                        string serverEnv = mEnv.Success ? mEnv.Groups[1].Value.Trim().ToLowerInvariant() : "";
+                                        if (string.Equals(expectedChannel, "staging", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            // Fail-closed: staging MORA eksplicitno vratiti environment="staging"
+                                            return serverEnv == "staging";
+                                        }
+                                        // Production odbija ako server vrati "staging"
+                                        return serverEnv != "staging";
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+            return false;
         }
 
         /// <summary>
-        /// Proverava isključivo mrežnu dostupnost HTTP endpoint kandidata.
-        /// Ne garantuje autentičnost servera niti integritet payload-a (za to je obavezan RSA potpis manifesta).
+        /// Proverava mrežnu dostupnost i strogu kanalnu usaglašenost (/api/status ili /api/health environment).
+        /// Ne garantuje integritet payload-a (za to je obavezan RSA potpis manifesta).
         /// </summary>
         public static bool ValidateHubEndpoint(string baseUrl)
         {
+            return ValidateHubEndpoint(baseUrl, PayloadManager.ActiveChannel);
+        }
+
+        public static bool ValidateHubEndpoint(string baseUrl, string expectedChannel)
+        {
             if (string.IsNullOrEmpty(baseUrl)) return false;
+            string channel = string.Equals((expectedChannel ?? "").Trim(), "staging", StringComparison.OrdinalIgnoreCase)
+                ? "staging"
+                : "production";
 
             try
             {
@@ -276,11 +401,29 @@ namespace WIS.Launcher
                     !string.Equals(parsedUri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
                     return false;
 
+                bool statusReachable;
+                if (CheckEndpointEnvironment(baseUrl, channel, out statusReachable))
+                {
+                    return true;
+                }
+                // Ako je /api/status ili /api/health odgovorio ali pao na environment proveri, fail-closed!
+                if (statusReachable)
+                {
+                    return false;
+                }
+                // Na staging kanalu ne dozvoli fallback bez eksplicitnog environment="staging"
+                if (channel == "staging")
+                {
+                    return false;
+                }
+
                 string testUrl = baseUrl.TrimEnd('/') + "/api/payload/version";
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(testUrl);
                 req.Method = "GET";
                 req.Timeout = 1500;
                 req.ReadWriteTimeout = 1500;
+                req.Headers.Add("X-Environment", channel);
+                req.Headers.Add("X-Client-System", "wis");
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                 {
                     return resp.StatusCode == HttpStatusCode.OK;
@@ -288,7 +431,7 @@ namespace WIS.Launcher
             }
             catch
             {
-                // Takodje proveravamo fallback na osnovni /api/devices
+                if (channel == "staging") return false;
                 try
                 {
                     string testUrl2 = baseUrl.TrimEnd('/') + "/api/devices";
@@ -296,6 +439,8 @@ namespace WIS.Launcher
                     req2.Method = "GET";
                     req2.Timeout = 1000;
                     req2.ReadWriteTimeout = 1000;
+                    req2.Headers.Add("X-Environment", channel);
+                    req2.Headers.Add("X-Client-System", "wis");
                     using (HttpWebResponse resp2 = (HttpWebResponse)req2.GetResponse())
                     {
                         return resp2.StatusCode == HttpStatusCode.OK;

@@ -7,7 +7,7 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-COMPONENTS = ('iso', 'launcher', 'ui', 'servicehub')
+COMPONENTS = ('iso', 'launcher', 'ui')
 
 # Kanonski parovi deljenih skripti i konfiguracionih datoteka (Single Source of Truth)
 SHARED_SYNC_GROUPS = (
@@ -19,7 +19,6 @@ SHARED_SYNC_GROUPS = (
     ('ISO/WIS-ConnectNAS.cmd', ('ISO/Skripte/WIS-ConnectNAS.cmd', 'ISO/media/oem/Setup/Scripts/WIS-ConnectNAS.cmd')),
     ('ISO/WIS-AcceleratePE.cmd', ('ISO/Skripte/WIS-AcceleratePE.cmd', 'ISO/media/oem/Setup/Scripts/WIS-AcceleratePE.cmd')),
     ('Wifi-Servis.example.ini', ('ISO/Wifi-Servis.example.ini',)),
-    ('Launcher/trusted_public_key.xml', ('ServiceHub/trusted_public_key.xml',)),
 )
 
 
@@ -84,11 +83,7 @@ def expected_files(root):
     s = re.sub(r'public const string LauncherVersion = "[^"]+";', 'public const string LauncherVersion = "WIS Launcher v' + launcher + '";', s)
     s = re.sub(r'public const string CurrentLauncherSemVer = "[^"]+";', 'public const string CurrentLauncherSemVer = "' + launcher + '";', s)
     result[p] = s
-    result[Path('ServiceHub/servishub/version.py')] = ('"""Generisano iz WIS root version.json; ne menjati ručno."""\n'
-        + 'VERSION = ' + repr(data['components']['servicehub']['version']) + '\n'
-        + 'WIS_RELEASE_VERSION = ' + repr(data['version']) + '\n'
-        + 'RELEASE_STATUS = ' + repr(data['release_status']) + '\n')
-    for folder, name in [('UI', 'ui'), ('Launcher', 'launcher'), ('ServiceHub', 'servicehub')]:
+    for folder, name in [('UI', 'ui'), ('Launcher', 'launcher')]:
         component = dict(data, name='wis-' + name, version=data['components'][name]['version'],
                          wis_release_version=data['version'], generated_from='../version.json')
         result[Path(folder) / 'version.json'] = json.dumps(component, ensure_ascii=False, indent=2) + '\n'

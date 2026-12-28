@@ -10,9 +10,8 @@ import tempfile
 
 ISO_ROOT = Path(__file__).resolve().parents[1]
 ROOT = ISO_ROOT.parent
-sys.path.insert(0, str(ROOT / 'ServiceHub'))
-from servishub.releases import ReleaseError, is_valid_vm_record, publish_release, sha256, verify_release
-from servishub.releases import safe_name
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from wis_release_lib import ReleaseError, is_valid_vm_record, publish_release, safe_name, sha256, verify_release
 
 
 def git(*args):
@@ -27,7 +26,7 @@ def prepare_bundle(build_dir, bundle, commit):
         raise ReleaseError('Windows build/status/parse provere nisu prošle.')
     versions = json.loads((ROOT / 'version.json').read_text())
     if 'components' in versions:
-        expected = {name: versions['components'][name]['version'] for name in ('iso', 'launcher', 'ui', 'servicehub')}
+        expected = {name: versions['components'][name]['version'] for name in ('iso', 'launcher', 'ui')}
         if receipt.get('version') != versions['version'] or receipt.get('component_versions') != expected:
             raise ReleaseError('Build potvrda ne odgovara verziji WIS paketa i podsistema.')
     for name in ('WIS.UI.exe', 'WIS.Launcher.exe'):
@@ -87,15 +86,25 @@ def main():
                        help='PASS zapis namenske Windows VM za isti source commit.')
     build.add_argument('--skip-vm-validation', action='store_true',
                        help='Eksplicitno preskače VM validaciju (zapisuje WAIVED_BY_OPERATOR sa restart_verified=false i anti_leak_verified=false; ručna provera na uređaju).')
+    build.add_argument('--channel', choices=('production', 'staging'), default='production',
+                       help='Kanal izdanja (production koristi v2/prod ključ, staging v3/staging ključ).')
     build.add_argument('--waive-reason',
                        default='Preskočena VM validacija po eksplicitnom zahtevu operatera; ručno testiranje na fizičkom uređaju.',
                        help='Razlog za preskakanje VM validacije kada je zadat --skip-vm-validation.')
     verify = sub.add_parser('verify')
     verify.add_argument('--release-dir', type=Path, required=True)
+    verify.add_argument('--channel', choices=('production', 'staging'), default='production',
+                        help='Očekivani kanal izdanja pri verifikaciji.')
+    verify.add_argument('--public-key', type=Path, default=None,
+                        help='Opciona putanja do javnog RSA XML ključa.')
     args = parser.parse_args()
-    public_key = ROOT / 'Launcher/trusted_public_key.xml'
+    default_pub = (ROOT / 'Launcher/trusted_public_key.staging.xml'
+                   if args.channel == 'staging'
+                   else ROOT / 'Launcher/trusted_public_key.xml')
+    public_key = getattr(args, 'public_key', None) or default_pub
     if args.command == 'verify':
-        meta = verify_release(args.release_dir / 'wis-payload.zip', args.release_dir / 'payload_meta.json', public_key)
+        meta = verify_release(args.release_dir / 'wis-payload.zip', args.release_dir / 'payload_meta.json',
+                              public_key, expected_channel=args.channel)
     else:
         if git('status', '--porcelain'):
             raise ReleaseError('Objava zahteva čist Git commit; prvo sačuvajte izmene.')
@@ -135,7 +144,8 @@ def main():
             else:
                 shutil.copy2(args.vm_report, bundle / 'vm-validation.json')
             meta = publish_release(bundle, args.cache_dir, version, commit, key, public_key,
-                                   min_launcher_version=versions['compatibility']['min_launcher_version'])
+                                   min_launcher_version=versions['compatibility']['min_launcher_version'],
+                                   channel=args.channel)
     print(json.dumps({k: meta[k] for k in ('version', 'release_id', 'source_commit', 'sha256') if k in meta}, indent=2))
 
 

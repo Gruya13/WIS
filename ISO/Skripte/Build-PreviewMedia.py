@@ -15,9 +15,9 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'ServiceHub'))
-from servishub.releases import (ReleaseError, NEW_REQUIRED_COMPONENTS, REQUIRED_310_COMPONENTS, canonical,
-                               forbidden, public_pem, safe_name, sha256)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from wis_release_lib import (ReleaseError, NEW_REQUIRED_COMPONENTS, REQUIRED_310_COMPONENTS, canonical,
+                             forbidden, public_pem, safe_name, sha256)
 MARKER = 'WIS-PREVIEW-TEST-ONLY.json'
 BINARIES = {'WIS.Launcher.exe': 'WIS.Launcher.exe',
             'WIS.UI.exe': 'Skripte/WIS.UI/WIS.UI.exe'}

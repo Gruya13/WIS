@@ -242,13 +242,17 @@ namespace WIS.Launcher
             lblSubtitle.MouseDown += Form_MouseDown;
 
             // Verzija oznaka
+            PayloadManager.ActiveChannel = PayloadManager.LoadChannelFromIni(WifiHelper.FindWifiConfigFile());
+            bool isStaging = PayloadManager.IsStagingChannel;
             lblVersionTag = new Label
             {
-                Text = "v2.18.0 (.NET 4.0 / Zero-Touch)",
-                Location = new Point(430, 40),
-                Size = new Size(150, 18),
-                ForeColor = Color.FromArgb(139, 148, 158),
-                Font = new Font("Segoe UI", 8F),
+                Text = isStaging
+                    ? (PayloadManager.CurrentLauncherSemVer + " [STAGING / BETA]")
+                    : ("v" + PayloadManager.CurrentLauncherSemVer + " (.NET 4.0 / Zero-Touch)"),
+                Location = new Point(380, 40),
+                Size = new Size(200, 18),
+                ForeColor = isStaging ? Color.FromArgb(245, 158, 11) : Color.FromArgb(139, 148, 158),
+                Font = new Font("Segoe UI", 8F, isStaging ? FontStyle.Bold : FontStyle.Regular),
                 TextAlign = ContentAlignment.TopRight
             };
 

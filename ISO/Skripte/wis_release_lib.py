@@ -3,6 +3,10 @@
 Privatni ključ koristi samo build proces. HTTP server ima samo javni ključ.
 ZIP i metadata se objavljuju zajedno u nepromenljivom direktorijumu; current.json
 se menja poslednji, jednim atomic replace. GET nikada ne pravi novi paket.
+
+Podržani kanali:
+- production (default za šemu v2 i v3)
+- staging (isključivo šema v3 sa eksplicitnim kanonskim poljem channel)
 """
 import base64
 import hashlib
@@ -19,6 +23,7 @@ import zipfile
 
 MAX_ZIP_BYTES = 256 * 1024 * 1024
 MAX_UNPACKED_BYTES = 512 * 1024 * 1024
+VALID_CHANNELS = ('production', 'staging')
 REQUIRED_COMPONENTS = (
     'Skripte/WIS.UI/WIS.UI.exe',
     *('Skripte/Phases/Phase%d-%s.ps1' % (n, name) for n, name in enumerate(
@@ -71,13 +76,28 @@ def forbidden(name, data=b''):
             re.search(rb'(?m)^-----BEGIN (?:RSA |EC )?PRIVATE KEY-----\r?$', data) is not None)
 
 
+def normalize_channel(channel):
+    value = str(channel or 'production').strip().lower()
+    if value not in VALID_CHANNELS:
+        raise ReleaseError('Nepoznat kanal izdanja: ' + repr(channel))
+    return value
+
+
 def canonical(meta):
     pairs = '\n'.join('%s:%s' % (k, v.lower())
                       for k, v in sorted(meta['required_files'].items()))
     files_hash = hashlib.sha256(pairs.encode('utf-8')).hexdigest()
-    return 'WIS|v2|%s|%s|%d|%s|%s|%s' % (
-        meta['version'], meta['release_id'], meta['size'], meta['sha256'].lower(),
-        meta['min_launcher_version'], files_hash)
+    schema_version = meta.get('schema_version', 2)
+    if schema_version == 3:
+        channel = normalize_channel(meta.get('channel'))
+        return 'WIS|v3|%s|%s|%s|%d|%s|%s|%s' % (
+            channel, meta['version'], meta['release_id'], meta['size'],
+            meta['sha256'].lower(), meta['min_launcher_version'], files_hash)
+    if schema_version == 2:
+        return 'WIS|v2|%s|%s|%d|%s|%s|%s' % (
+            meta['version'], meta['release_id'], meta['size'], meta['sha256'].lower(),
+            meta['min_launcher_version'], files_hash)
+    raise ReleaseError('Nepodržana verzija šeme manifesta: ' + repr(schema_version))
 
 
 def _der(tag, data):
@@ -121,7 +141,16 @@ def is_valid_vm_record(vm, commit):
     return vm_pass or vm_waived
 
 
-def verify_release(zip_path, meta_path, public_key):
+def _expected_component_names(parsed_ver, components):
+    """Podržava 3-komponentni (<= bez servicehub) i stari 4-komponentni (<= 3.5.6) zapis."""
+    if parsed_ver <= (3, 5, 6) and 'servicehub' in components:
+        return ('iso', 'launcher', 'ui', 'servicehub')
+    if 'servicehub' in components and parsed_ver < (3, 6, 0):
+        return ('iso', 'launcher', 'ui', 'servicehub')
+    return ('iso', 'launcher', 'ui')
+
+
+def verify_release(zip_path, meta_path, public_key, expected_channel=None):
     """Proverava stvarni potpis, ZIP i sve deklarisane komponente; ništa ne piše."""
     zip_path, meta_path = Path(zip_path), Path(meta_path)
     if not zip_path.is_file() or not meta_path.is_file():
@@ -129,8 +158,27 @@ def verify_release(zip_path, meta_path, public_key):
     if zip_path.stat().st_size > MAX_ZIP_BYTES or meta_path.stat().st_size > 1024 * 1024:
         raise ReleaseError('Paket ili manifest prelaze dozvoljenu veličinu.')
     meta = json.loads(meta_path.read_text(encoding='utf-8'))
-    if meta.get('product') != 'WIS' or meta.get('schema_version') != 2:
-        raise ReleaseError('Potreban je WIS manifest šeme 2.')
+    schema_version = meta.get('schema_version')
+    if meta.get('product') != 'WIS' or schema_version not in (2, 3):
+        raise ReleaseError('Potreban je WIS manifest šeme 2 ili 3.')
+    if schema_version == 3:
+        raw_ch = meta.get('channel')
+        if not isinstance(raw_ch, str) or raw_ch.strip().lower() not in VALID_CHANNELS:
+            raise ReleaseError('Manifest šeme 3 mora sadržati validan channel (production ili staging).')
+        manifest_channel = raw_ch.strip().lower()
+    else:
+        raw_ch = meta.get('channel')
+        if raw_ch is not None and str(raw_ch).strip().lower() != 'production':
+            raise ReleaseError('Manifest šeme 2 ne sme biti označen kao staging.')
+        manifest_channel = 'production'
+    if expected_channel is not None:
+        req_channel = normalize_channel(expected_channel)
+        if req_channel == 'staging' and schema_version != 3:
+            raise ReleaseError('Staging kanal zahteva manifest šeme 3.')
+        if manifest_channel != req_channel:
+            raise ReleaseError(
+                'Kanal manifesta (%s) ne odgovara očekivanom kanalu (%s).' % (manifest_channel, req_channel)
+            )
     for k in ('version', 'release_id', 'min_launcher_version'):
         if not isinstance(meta.get(k), str) or not meta[k] or '|' in meta[k] or '\n' in meta[k]:
             raise ReleaseError('Neispravno polje manifesta: ' + k)
@@ -216,8 +264,6 @@ def verify_release(zip_path, meta_path, public_key):
             receipt = json.loads(receipt_data.decode('utf-8-sig'))
             if receipt.get('source_commit') != commit or receipt.get('windows_powershell') != '5.1' or receipt.get('validation') != 'passed' or receipt.get('version') != meta['version']:
                 raise ReleaseError('Build potvrda ne odgovara izdanju.')
-            # Component versions are carried inside a hashed, signed file, keeping
-            # the existing canonical manifest signature backward compatible.
             if version_data is not None or 'component_versions' in receipt:
                 try:
                     versions = json.loads(version_data.decode('utf-8-sig')) if version_data is not None else {}
@@ -225,8 +271,8 @@ def verify_release(zip_path, meta_path, public_key):
                     if components is not None or 'component_versions' in receipt:
                         if 'version.json' not in files or not isinstance(components, dict):
                             raise ReleaseError('Nedostaje potpisani zapis verzija podsistema.')
-                        expected_versions = {name: components[name]['version'] for name in
-                                             ('iso', 'launcher', 'ui', 'servicehub')}
+                        comp_names = _expected_component_names(parsed_ver, components)
+                        expected_versions = {name: components[name]['version'] for name in comp_names}
                         if any(not isinstance(v, str) or not re.fullmatch(r'\d+\.\d+\.\d+', v)
                                for v in expected_versions.values()):
                             raise ReleaseError('Neispravne verzije podsistema.')
@@ -251,10 +297,19 @@ def verify_release(zip_path, meta_path, public_key):
     return meta
 
 
-def publish_release(bundle_dir, cache_dir, version, source_commit, private_key, public_key, *, min_launcher_version="2.17.0"):
+def publish_release(bundle_dir, cache_dir, version, source_commit, private_key, public_key, *, min_launcher_version="2.17.0", channel="production", schema_version=None):
     """Jedini put za objavu. Ne menja postojeće izdanje ako bilo šta ne prođe."""
     bundle, cache = Path(bundle_dir).resolve(), Path(cache_dir).resolve()
     key = Path(private_key).resolve()
+    ch = normalize_channel(channel)
+    if schema_version is None:
+        sv = 3 if ch == 'staging' else 2
+    else:
+        sv = int(schema_version)
+    if sv not in (2, 3):
+        raise ReleaseError('Nepodržana verzija šeme manifesta: ' + repr(sv))
+    if ch == 'staging' and sv != 3:
+        raise ReleaseError('Staging kanal zahteva schema_version=3.')
     if not re.fullmatch('[0-9a-f]{40}', source_commit) or not re.fullmatch(r'\d+\.\d+\.\d+', version) or not isinstance(min_launcher_version, str) or not re.fullmatch(r'\d+\.\d+\.\d+', min_launcher_version):
         raise ReleaseError('Potreban je pun Git commit i SemVer izdanje.')
     if not key.is_file() or key.stat().st_mode & 0o077:
@@ -284,23 +339,24 @@ def publish_release(bundle_dir, cache_dir, version, source_commit, private_key, 
         zip_hash = sha256(stage/'wis-payload.zip')
         release_id = source_commit + '-' + zip_hash[:16]
         size = (stage/'wis-payload.zip').stat().st_size
-        meta = dict(product='WIS', schema_version=2, version=version, sem_version=version,
+        meta = dict(product='WIS', schema_version=sv, version=version, sem_version=version,
                     release_id=release_id, timestamp_version=release_id, source_commit=source_commit,
                     size=size, size_bytes=size, sha256=zip_hash, min_launcher_version=min_launcher_version,
                     required_files=hashes)
+        if sv == 3:
+            meta['channel'] = ch
         meta['signed_payload'] = canonical(meta)
         (stage/'data').write_bytes(meta['signed_payload'].encode())
         sig = subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(key), str(stage/'data')], capture_output=True, check=True, timeout=15).stdout
         meta['signature'] = base64.b64encode(sig).decode()
         (stage/'data').unlink()
         (stage/'payload_meta.json').write_text(json.dumps(meta, indent=2) + '\n')
-        verify_release(stage/'wis-payload.zip', stage/'payload_meta.json', public_key)
+        verify_release(stage/'wis-payload.zip', stage/'payload_meta.json', public_key, expected_channel=ch)
         final = releases/release_id
         if final.exists():
-            if verify_release(final/'wis-payload.zip', final/'payload_meta.json', public_key) != meta:
+            if verify_release(final/'wis-payload.zip', final/'payload_meta.json', public_key, expected_channel=ch) != meta:
                 raise ReleaseError('Release ID već postoji sa drugim sadržajem.')
         else:
-            # TemporaryDirectory sme obrisati samo svoje staro ime, nikad final.
             os.rename(stage, final)
         with tempfile.NamedTemporaryFile('w', dir=cache, prefix='.current-', delete=False) as f:
             pointer = Path(f.name)
@@ -347,7 +403,6 @@ def prune_old_releases(cache_dir, keep_last: int = 3) -> dict:
                 if raw_id:
                     active_id = raw_id
         except Exception:
-            # Ne briši ništa ako je current.json nečitljiv / oštećen
             return result
     result["active_release_id"] = active_id
 

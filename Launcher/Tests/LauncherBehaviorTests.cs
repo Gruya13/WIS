@@ -20,19 +20,33 @@ class LauncherBehaviorTests
     static void Assert(bool value, string message) { if (!value) throw new Exception(message); }
     static string FilePath(string root, string relative) { return Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar)); }
     static void Write(string path, string text) { Directory.CreateDirectory(Path.GetDirectoryName(path)); File.WriteAllText(path, text); }
-    static string Manifest(string root, string version, string archive, string minimumLauncher = "2.0.0")
+    static string Manifest(string root, string version, string archive, string minimumLauncher = "2.0.0", int schemaVersion = 2, string channel = null, RSACryptoServiceProvider signingKey = null)
     {
         Dictionary<string, string> hashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (string path in Directory.GetFiles(root, "*", SearchOption.AllDirectories))
             hashes[path.Substring(root.Length + 1).Replace(Path.DirectorySeparatorChar, '/')] = PayloadManager.CalculateSha256(path);
         long size = archive == null ? 1 : new FileInfo(archive).Length;
         string sha = archive == null ? new string('a', 64) : PayloadManager.CalculateSha256(archive);
-        string signed = "WIS|v2|" + version + "|commit-0123456789|" + size + "|" + sha + "|" + minimumLauncher + "|" + PayloadManager.ComputeRequiredFilesCanonicalSha256(hashes);
+        string filesHash = PayloadManager.ComputeRequiredFilesCanonicalSha256(hashes);
+        string signed;
         Dictionary<string, object> doc = new Dictionary<string, object> {
-            {"product", "WIS"}, {"schema_version", 2}, {"version", version}, {"release_id", "commit-0123456789"},
-            {"min_launcher_version", minimumLauncher}, {"sha256", sha}, {"size", size}, {"required_files", hashes},
-            {"signed_payload", signed}, {"signature", Convert.ToBase64String(key.SignData(Encoding.UTF8.GetBytes(signed), "SHA256"))}
+            {"product", "WIS"}, {"schema_version", schemaVersion}, {"version", version}, {"release_id", "commit-0123456789"},
+            {"min_launcher_version", minimumLauncher}, {"sha256", sha}, {"size", size}, {"required_files", hashes}
         };
+        if (schemaVersion == 3)
+        {
+            string ch = string.IsNullOrEmpty(channel) ? "staging" : channel;
+            doc["channel"] = ch;
+            signed = "WIS|v3|" + ch + "|" + version + "|commit-0123456789|" + size + "|" + sha + "|" + minimumLauncher + "|" + filesHash;
+        }
+        else
+        {
+            if (!string.IsNullOrEmpty(channel)) doc["channel"] = channel;
+            signed = "WIS|v2|" + version + "|commit-0123456789|" + size + "|" + sha + "|" + minimumLauncher + "|" + filesHash;
+        }
+        RSACryptoServiceProvider activeSigner = signingKey ?? key;
+        doc["signed_payload"] = signed;
+        doc["signature"] = Convert.ToBase64String(activeSigner.SignData(Encoding.UTF8.GetBytes(signed), "SHA256"));
         return json.Serialize(doc);
     }
     static string MakeFiles(string version, bool extra)
@@ -84,6 +98,44 @@ class LauncherBehaviorTests
             PayloadManager.TrustedPublicKeyXml = key.ToXmlString(false);
             try
             {
+                Test("v3 channel cryptographic isolation (production vs staging)", delegate {
+                    using (RSACryptoServiceProvider stagingKey = new RSACryptoServiceProvider(2048))
+                    {
+                        PayloadManager.TrustedStagingPublicKeyXml = stagingKey.ToXmlString(false);
+                        string root360 = MakeFiles("3.6.0", false);
+                        string prevChannel = PayloadManager.ActiveChannel;
+                        try
+                        {
+                            PayloadVersionInfo info; string error;
+
+                            // 1. Legacy v2 prod manifest prolazi na production kanalu
+                            PayloadManager.ActiveChannel = "production";
+                            Assert(PayloadManager.ParseAndVerifyManifest(Manifest(root360, "3.6.0", null, "3.1.0", 2, null, key), out info, out error), "Legacy v2 prod rejected on production: " + error);
+                            Assert(info.Channel == "production", "Expected production channel on v2");
+
+                            // 2. Staging potpis odbijen na production kanalu (i v3/staging i v2 sa staging ključem)
+                            Assert(!PayloadManager.ParseAndVerifyManifest(Manifest(root360, "3.6.0", null, "3.1.0", 3, "staging", stagingKey), out info, out error), "Staging v3 manifest accepted on production");
+                            Assert(!PayloadManager.ParseAndVerifyManifest(Manifest(root360, "3.6.0", null, "3.1.0", 2, null, stagingKey), out info, out error), "Staging-signed v2 manifest accepted on production");
+
+                            // 3. Staging manifest potpisan prod ključem odbijen svuda
+                            Assert(!PayloadManager.ParseAndVerifyManifest(Manifest(root360, "3.6.0", null, "3.1.0", 3, "staging", key), out info, out error), "Prod-signed staging manifest accepted on production");
+
+                            // 4. Prebacivanje na staging kanal: validan v3 staging manifest prolazi
+                            PayloadManager.ActiveChannel = "staging";
+                            Assert(PayloadManager.ParseAndVerifyManifest(Manifest(root360, "3.6.0", null, "3.1.0", 3, "staging", stagingKey), out info, out error), "Valid v3 staging rejected on staging: " + error);
+                            Assert(info.Channel == "staging", "Expected staging channel on v3");
+
+                            // 5. Prod v2/v3 manifest i prod potpis odbijeni na staging kanalu
+                            Assert(!PayloadManager.ParseAndVerifyManifest(Manifest(root360, "3.6.0", null, "3.1.0", 2, null, key), out info, out error), "Prod v2 manifest accepted on staging");
+                            Assert(!PayloadManager.ParseAndVerifyManifest(Manifest(root360, "3.6.0", null, "3.1.0", 3, "production", key), out info, out error), "Prod v3 manifest accepted on staging");
+                            Assert(!PayloadManager.ParseAndVerifyManifest(Manifest(root360, "3.6.0", null, "3.1.0", 3, "staging", key), out info, out error), "Prod-signed staging manifest accepted on staging");
+                        }
+                        finally
+                        {
+                            PayloadManager.ActiveChannel = prevChannel;
+                        }
+                    }
+                });
                 Test("v3.1.0 anti-downgrade rejects older package by default and accepts v3.1.0 without WinRing0", delegate {
                     string oldRoot = MakeFiles("2.17.0", false);
                     PayloadVersionInfo info; string error;

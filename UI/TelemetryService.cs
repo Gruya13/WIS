@@ -823,7 +823,12 @@ namespace WIS.UI
         private string _hubUrl;
         private string _hubVersion;
         private string _publicHubUrl;
+        private string _channel = "production";
         private int _hubPort = 8080;
+        private int _discoveryPort = 8888;
+        private bool _hubPortExplicit = false;
+        private bool _discoveryPortExplicit = false;
+        private string _explicitHubUrl = null;
         private string _clientToken = null;
         private bool _isEnabled = true;
         private bool _isDisposed = false;
@@ -918,6 +923,16 @@ namespace WIS.UI
         {
             get { lock (_stateLock) return _publicHubUrl; }
             private set { lock (_stateLock) _publicHubUrl = value; }
+        }
+
+        public string Channel
+        {
+            get { lock (_stateLock) return _channel; }
+        }
+
+        public bool IsStagingChannel
+        {
+            get { return string.Equals(Channel, "staging", StringComparison.OrdinalIgnoreCase); }
         }
 
         public bool IsConnected
@@ -1053,6 +1068,30 @@ namespace WIS.UI
                                     _isEnabled = false;
                                 }
                             }
+                            else if (key == "channel")
+                            {
+                                string chNorm = (val ?? "").Trim().ToLowerInvariant();
+                                lock (_stateLock)
+                                {
+                                    _channel = (chNorm == "staging") ? "staging" : "production";
+                                }
+                            }
+                            else if (key == "url")
+                            {
+                                if (!string.IsNullOrEmpty(val))
+                                {
+                                    _explicitHubUrl = val.Trim().TrimEnd('/');
+                                }
+                            }
+                            else if (key == "discoveryport")
+                            {
+                                int dp;
+                                if (int.TryParse(val, out dp) && dp > 0)
+                                {
+                                    _discoveryPort = dp;
+                                    _discoveryPortExplicit = true;
+                                }
+                            }
                             else if (key == "serverhost")
                             {
                                 string[] tokens = val.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
@@ -1071,6 +1110,7 @@ namespace WIS.UI
                                 if (int.TryParse(val, out p) && p > 0)
                                 {
                                     _hubPort = p;
+                                    _hubPortExplicit = true;
                                 }
                             }
                             else if (key == "clienttoken")
@@ -1098,6 +1138,40 @@ namespace WIS.UI
             try
             {
                 var candidateIps = new List<string>();
+
+                if (IsStagingChannel)
+                {
+                    if (!_hubPortExplicit) _hubPort = 8081;
+                    if (!_discoveryPortExplicit) _discoveryPort = 8889;
+                }
+                else
+                {
+                    if (!_hubPortExplicit) _hubPort = 8080;
+                    if (!_discoveryPortExplicit) _discoveryPort = 8888;
+                }
+
+                // 0. Eksplicitni [ServisHub] Url=... iz Wifi-Servis.ini
+                if (!string.IsNullOrEmpty(_explicitHubUrl))
+                {
+                    string discoveredVer0;
+                    string discoveredPublicUrl0;
+                    if (ProbeHub(_explicitHubUrl, out discoveredVer0, out discoveredPublicUrl0))
+                    {
+                        HubUrl = _explicitHubUrl;
+                        if (!string.IsNullOrEmpty(discoveredVer0))
+                        {
+                            HubVersion = discoveredVer0;
+                        }
+                        PublicHubUrl = discoveredPublicUrl0;
+                        _consecutiveFailures = 0;
+                        NotifyHubStatusChanged(_explicitHubUrl, HubVersion, true, PublicHubUrl);
+                        if (!_benchmarkFetched)
+                        {
+                            FetchBenchmarkBaselineAsync(_explicitHubUrl);
+                        }
+                        return true;
+                    }
+                }
 
                 // 1. Domaćini iz konfiguracionog fajla (osim "auto")
                 foreach (var h in _configuredHosts)
@@ -1150,10 +1224,18 @@ namespace WIS.UI
                 }
                 catch { }
 
-                // 5. Brzo sondiranje kandidata (Fast HTTP Probe: prioritet _hubPort, zatim 8080 pa 8000)
-                int[] portsToProbe = (_hubPort == 8080)
-                    ? new int[] { 8080, 8000 }
-                    : ((_hubPort == 8000) ? new int[] { 8080, 8000 } : new int[] { _hubPort, 8080, 8000 });
+                // 5. Brzo sondiranje kandidata (strogo po kanalnim portovima)
+                int[] portsToProbe;
+                if (IsStagingChannel)
+                {
+                    portsToProbe = new int[] { _hubPort };
+                }
+                else
+                {
+                    portsToProbe = (_hubPort == 8080)
+                        ? new int[] { 8080, 8000 }
+                        : ((_hubPort == 8000) ? new int[] { 8080, 8000 } : new int[] { _hubPort, 8080, 8000 });
+                }
 
                 foreach (var candIp in candidateIps)
                 {
@@ -1196,10 +1278,12 @@ namespace WIS.UI
                 udp.EnableBroadcast = true;
                 udp.Client.ReceiveTimeout = 450;
 
-                byte[] reqBytes = Encoding.UTF8.GetBytes(string.Format("GWADT_DISCOVER client={0}", Environment.MachineName));
+                string activeChannel = Channel;
+                int udpPort = _discoveryPort;
+                byte[] reqBytes = Encoding.UTF8.GetBytes(string.Format("GWADT_DISCOVER client={0} env={1}", Environment.MachineName, activeChannel));
                 var broadcastTargets = new List<IPEndPoint>
                 {
-                    new IPEndPoint(IPAddress.Broadcast, 8888)
+                    new IPEndPoint(IPAddress.Broadcast, udpPort)
                 };
 
                 try
@@ -1216,7 +1300,7 @@ namespace WIS.UI
                                 if (ipBytes.Length == 4 && ipBytes[0] != 169)
                                 {
                                     byte[] bcastBytes = new byte[] { ipBytes[0], ipBytes[1], ipBytes[2], 255 };
-                                    broadcastTargets.Add(new IPEndPoint(new IPAddress(bcastBytes), 8888));
+                                    broadcastTargets.Add(new IPEndPoint(new IPAddress(bcastBytes), udpPort));
                                 }
                             }
                         }
@@ -1235,6 +1319,17 @@ namespace WIS.UI
 
                 if (!string.IsNullOrEmpty(respStr) && respStr.Contains("GWADT_HUB_OFFER"))
                 {
+                    var envMatch = Regex.Match(respStr, @"\benv=([a-zA-Z0-9_-]+)", RegexOptions.IgnoreCase);
+                    string offerEnv = envMatch.Success ? envMatch.Groups[1].Value.Trim().ToLowerInvariant() : "";
+                    if (string.Equals(activeChannel, "staging", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (offerEnv != "staging") return null;
+                    }
+                    else
+                    {
+                        if (offerEnv == "staging") return null;
+                    }
+
                     var portMatch = Regex.Match(respStr, @"port=([0-9]+)");
                     if (portMatch.Success)
                     {
@@ -1272,11 +1367,14 @@ namespace WIS.UI
                 req.Method = "GET";
                 req.Timeout = 400;
                 req.ReadWriteTimeout = 400;
+                req.Headers.Add("X-Environment", Channel);
+                req.Headers.Add("X-Client-System", "wis");
                 using (var resp = (HttpWebResponse)req.GetResponse())
                 {
                     int code = (int)resp.StatusCode;
                     if (code >= 200 && code < 400)
                     {
+                        string serverEnv = "";
                         try
                         {
                             using (var stream = resp.GetResponseStream())
@@ -1286,6 +1384,11 @@ namespace WIS.UI
                                     using (var reader = new StreamReader(stream, Encoding.UTF8))
                                     {
                                         string body = reader.ReadToEnd();
+                                        var me = Regex.Match(body, "\"environment\"\\s*:\\s*\"([^\"]+)\"", RegexOptions.IgnoreCase);
+                                        if (me.Success)
+                                        {
+                                            serverEnv = me.Groups[1].Value.Trim().ToLowerInvariant();
+                                        }
                                         var m = Regex.Match(body, "\"version\"\\s*:\\s*\"([^\"]+)\"");
                                         if (m.Success)
                                         {
@@ -1306,6 +1409,15 @@ namespace WIS.UI
                             }
                         }
                         catch { }
+                        if (IsStagingChannel)
+                        {
+                            // Fail-closed: staging zahteva eksplicitno environment="staging"
+                            if (serverEnv != "staging") return false;
+                        }
+                        else if (serverEnv == "staging")
+                        {
+                            return false;
+                        }
                         return true;
                     }
                     return false;
@@ -3424,10 +3536,14 @@ namespace WIS.UI
 
         private Dictionary<string, string> BuildClientAuthHeaders()
         {
-            string tok = GetClientToken();
-            if (string.IsNullOrEmpty(tok)) return null;
             var headers = new Dictionary<string, string>();
-            headers["X-ServisHub-Client-Token"] = tok;
+            headers["X-Environment"] = Channel;
+            headers["X-Client-System"] = "wis";
+            string tok = GetClientToken();
+            if (!string.IsNullOrEmpty(tok))
+            {
+                headers["X-ServisHub-Client-Token"] = tok;
+            }
             return headers;
         }
 
@@ -4177,11 +4293,15 @@ namespace WIS.UI
                 req.ContentType = "application/json; charset=utf-8";
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;
+                req.Headers.Add("X-Environment", Channel);
+                req.Headers.Add("X-Client-System", "wis");
                 if (headers != null)
                 {
                     foreach (KeyValuePair<string, string> kvp in headers)
                     {
-                        if (!string.IsNullOrEmpty(kvp.Key) && !string.IsNullOrEmpty(kvp.Value))
+                        if (!string.IsNullOrEmpty(kvp.Key) && !string.IsNullOrEmpty(kvp.Value) &&
+                            !string.Equals(kvp.Key, "X-Environment", StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(kvp.Key, "X-Client-System", StringComparison.OrdinalIgnoreCase))
                         {
                             req.Headers.Add(kvp.Key, kvp.Value);
                         }
@@ -4228,18 +4348,19 @@ namespace WIS.UI
         private void NotifyHubStatusChanged(string hubUrl, string hubVersion, bool isConnected, string publicUrl = null)
         {
             if (_viewModel == null) return;
+            string ch = Channel;
             try
             {
                 if (_dispatcher != null && !_dispatcher.HasShutdownStarted)
                 {
                     _dispatcher.BeginInvoke((Action)delegate
                     {
-                        try { _viewModel.UpdateServiceHubConnection(hubUrl, hubVersion, isConnected, publicUrl); } catch { }
+                        try { _viewModel.UpdateServiceHubConnection(hubUrl, hubVersion, isConnected, publicUrl, ch); } catch { }
                     });
                 }
                 else
                 {
-                    _viewModel.UpdateServiceHubConnection(hubUrl, hubVersion, isConnected, publicUrl);
+                    _viewModel.UpdateServiceHubConnection(hubUrl, hubVersion, isConnected, publicUrl, ch);
                 }
             }
             catch { }
@@ -4257,6 +4378,8 @@ namespace WIS.UI
                     req.Method = "GET";
                     req.Timeout = 2500;
                     req.ReadWriteTimeout = 2500;
+                    req.Headers.Add("X-Environment", Channel);
+                    req.Headers.Add("X-Client-System", "wis");
                     string body = null;
                     using (var resp = (HttpWebResponse)req.GetResponse())
                     {

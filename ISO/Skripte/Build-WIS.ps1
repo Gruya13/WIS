@@ -34,7 +34,7 @@ try {
     $versions = Get-Content (Join-Path $root 'version.json') -Raw | ConvertFrom-Json
     $version = $versions.version
     $componentVersions = @{}
-    foreach ($component in @('iso', 'launcher', 'ui', 'servicehub')) {
+    foreach ($component in @('iso', 'launcher', 'ui')) {
         $componentVersions[$component] = $versions.components.$component.version
     }
     foreach ($exe in @('WIS.UI.exe', 'WIS.Launcher.exe')) {

@@ -12,8 +12,8 @@ import uuid
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT.parent / 'ServiceHub'))
-from servishub.releases import ReleaseError, sha256, verify_release
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from wis_release_lib import ReleaseError, sha256, verify_release
 
 
 def current_commit(root):
